@@ -14,6 +14,7 @@
 .faq-more { margin-top: var(--space-5); }
 .legal-head { padding: var(--space-8) 0 var(--space-6); }
 .legal-head .lede { margin-top: var(--space-4); }
+.legal-head .legal-effective { margin-top: var(--space-4); }
 .prose { padding-top: var(--space-6); }
 .prose h2 { margin: var(--space-7) 0 var(--space-3); }
 .prose h2:first-child { margin-top: 0; }

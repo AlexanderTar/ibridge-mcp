@@ -254,6 +254,42 @@ function checkLegal() {
 
 checkLegal();
 
+const metaContent = (html, attr, name) => (html.match(new RegExp(`<meta\\b[^>]*\\b${attr}="${name}"[^>]*\\bcontent="([^"]*)"`, "i")) || [])[1] ?? "";
+
+// ---------- GEO I1 unit 2: Open Graph tags and the effective date on /privacy and /terms ----------
+// Effective is the date of the last change to the legal text: a72dc5f (2026-11-18) dropped the risk sections and domain names;
+// later commits touched only the repo links and the meta CSP. Update both fields whenever the policy or terms wording changes.
+const EFFECTIVE = { iso: "2026-11-18", shown: "18 November 2026" };
+const LEGAL_META = {
+  privacy: { title: "Privacy policy · iBridge", description: "How iBridge handles your data: what it stores, what it can and cannot see, and how to delete it." },
+  terms: { title: "Terms of use · iBridge", description: "The terms for using iBridge: your account, subscription and payment, fair use and what iBridge does not promise." },
+};
+function checkLegalMeta() {
+  for (const [name, want] of Object.entries(LEGAL_META)) {
+    const html = read(join(PUBLIC, `${name}.html`));
+    const url = `${SITE_URL}/${name}`;
+    const og = (prop) => metaContent(html, "property", prop);
+    assert((html.match(/<title>([^<]*)<\/title>/) || [])[1] === want.title, `${name}: title must be "${want.title}"`);
+    assert(metaContent(html, "name", "description") === want.description, `${name}: meta description`);
+    assert((html.match(/<link\b[^>]*rel="canonical"[^>]*href="([^"]*)"/) || [])[1] === url, `${name}: canonical must be ${url}`);
+    assert(og("og:type") === "website" && og("og:site_name") === "iBridge", `${name}: og:type website and og:site_name iBridge`);
+    assert(og("og:url") === url, `${name}: og:url must be ${url}`);
+    assert(og("og:title") === want.title, `${name}: og:title must equal the title`);
+    assert(og("og:description") === want.description, `${name}: og:description must equal the description`);
+    assert(og("og:image") === `${SITE_URL}/og.png` && og("og:image:width") === "1200" && og("og:image:height") === "630", `${name}: og:image, width and height`);
+    assert(/iBridge/.test(og("og:image:alt")), `${name}: og:image:alt must name iBridge`);
+    assert(metaContent(html, "name", "twitter:card") === "summary_large_image", `${name}: twitter:card`);
+    assert(metaContent(html, "name", "twitter:title") === want.title && metaContent(html, "name", "twitter:description") === want.description, `${name}: twitter:title and twitter:description`);
+    assert(metaContent(html, "name", "twitter:image") === `${SITE_URL}/og.png`, `${name}: twitter:image`);
+    // The visible date sits in the page head, under the heading, as a <time> element.
+    const head = (html.match(/<header\b[^>]*class="[^"]*legal-head[^"]*"[\s\S]*?<\/header>/) || [""])[0];
+    assert(new RegExp(`<time datetime="${EFFECTIVE.iso}">${EFFECTIVE.shown}</time>`).test(head), `${name}: the page head must show <time datetime="${EFFECTIVE.iso}">${EFFECTIVE.shown}</time>`);
+    assert(visibleText(head).includes(`Effective ${EFFECTIVE.shown}`), `${name}: the visible text must read "Effective ${EFFECTIVE.shown}"`);
+  }
+}
+
+checkLegalMeta();
+
 // ---------- Unit 2: icons and metadata ----------
 function pngSize(file) {
   const b = existsSync(file) ? readFileSync(file) : Buffer.alloc(0);
@@ -300,7 +336,6 @@ checkIcons();
 // GitHub Pages sends no custom headers, so the Content-Security-Policy travels in a <meta> tag on every page.
 // A meta CSP ignores frame-ancestors, report-uri and sandbox; those are left out.
 const PAGES = ["index", "privacy", "terms", "404"];
-const metaContent = (html, attr, name) => (html.match(new RegExp(`<meta\\b[^>]*\\b${attr}="${name}"[^>]*\\bcontent="([^"]*)"`, "i")) || [])[1] ?? "";
 const cspOf = (html) => (html.match(/<meta\b[^>]*http-equiv="Content-Security-Policy"[^>]*\bcontent="([^"]*)"/i) || [])[1] ?? "";
 
 function checkPagesConfig() {

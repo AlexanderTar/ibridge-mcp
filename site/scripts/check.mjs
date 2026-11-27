@@ -332,6 +332,10 @@ function checkCrawlFiles() {
     assert(llms.includes(want), `llms.txt: missing link ${want}`);
   }
   assert(!/reminders?|chatgpt|\bhosted\b/i.test(llms), "llms.txt: banned wording");
+  // Prices in llms.txt must be the prices the homepage shows, so a price change cannot leave it stale.
+  const llmsPrices = Object.fromEntries([...llms.matchAll(/US\$(\d+\.\d{2})\/(month|year)/g)].map((m) => [m[2], m[1]]));
+  const pagePrices = Object.fromEntries([...visibleText(read(join(PUBLIC, "index.html"))).matchAll(/US\$(\d+\.\d{2})\/(month|year)/g)].map((m) => [m[2], m[1]]));
+  assert(llmsPrices.month === pagePrices.month && llmsPrices.year === pagePrices.year, `llms.txt prices ${JSON.stringify(llmsPrices)} must equal the visible prices ${JSON.stringify(pagePrices)}`);
   assertUrlsKnown("llms.txt", llms);
 
   // The "Listed on" row: the footer of the homepage, three links to other sites.
@@ -339,6 +343,7 @@ function checkCrawlFiles() {
   const row = (footer.match(/<[a-z]+\b[^>]*class="listed-on"[^>]*>[\s\S]*?<\/ul>/) || [""])[0];
   assert(row !== "", "homepage footer: missing the .listed-on row");
   assert(visibleText(row).startsWith("Listed on "), 'the row must be labelled "Listed on"');
+  assert(/<span class="caption">Listed on<\/span>/.test(row), 'the "Listed on" label must be a .caption (tertiary colour), so it reads as a heading, not a fourth link');
   const links = [...row.matchAll(/<a\b[^>]*>[^<]*<\/a>/g)].map((m) => m[0]);
   assert(links.length === 3, `the row must hold three links (found ${links.length})`);
   for (const [label, url] of LISTED_ON) {

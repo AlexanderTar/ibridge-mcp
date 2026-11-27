@@ -23,3 +23,4 @@
 .prose ul { margin: var(--space-3) 0 0; padding-left: 1.25rem; }
 .prose li + li { margin-top: var(--space-2); }
 .prose code, .legal-head code { font-family: var(--font-mono); font-size: 0.9em; overflow-wrap: anywhere; }
+.listed-on { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-5); margin-top: var(--space-3); }

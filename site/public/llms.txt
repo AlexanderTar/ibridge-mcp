@@ -1,0 +1,17 @@
+# iBridge
+
+> iBridge lets Claude and other AI assistants read and manage your iCloud Mail, Calendar and Contacts.
+
+iBridge is an independent, unofficial service. It is not affiliated with or endorsed by Apple. It is open source (Apache-2.0). It costs US$1.99/month or US$19.99/year, and running it yourself is free.
+
+## Pages
+
+- [Home](https://ibridge.fyi/): what it connects, how to connect in four steps, pricing and FAQ
+- [Privacy policy](https://ibridge.fyi/privacy): what iBridge stores and for how long
+- [Terms of use](https://ibridge.fyi/terms): account, subscription and payment, fair use
+
+## Connect and source
+
+- [Connector](https://mcp.ibridge.fyi/mcp): the address to add as a custom connector in Claude
+- [Source code](https://github.com/AlexanderTar/ibridge-mcp): written in Rust, Apache-2.0
+- [crates.io](https://crates.io/crates/ibridge): the `ibridge` crate

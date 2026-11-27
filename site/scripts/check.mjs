@@ -42,12 +42,17 @@ function assertCurly(name, html) {
 const CONNECTOR = "https://mcp.ibridge.fyi/mcp";
 const GITHUB = "https://github.com/AlexanderTar/ibridge-mcp";
 const ACCOUNT = "https://mcp.ibridge.fyi/account";
+const CRATES = "https://crates.io/crates/ibridge";
+const REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers/io.github.AlexanderTar%2Fibridge/versions/latest";
+const GLAMA = "https://glama.ai/mcp/servers/AlexanderTar/ibridge-mcp";
 // Links to other sites. Privacy and Terms are pages of this site (/privacy, /terms), not links to mcp.ibridge.fyi.
 const ALLOWED_EXTERNAL = new Set([
   CONNECTOR, ACCOUNT, GITHUB,
   `${GITHUB}/blob/main/docs/security-model.md`,
   "https://support.apple.com/102654",
   "https://schema.org", // the JSON-LD @context: a vocabulary name, never fetched
+  // The "Listed on" row: each URL was fetched and resolves (crates.io API, registry API, Glama page) on 2026-11-27.
+  CRATES, REGISTRY, GLAMA,
 ]);
 const LOCAL_PAGES = ["/privacy", "/terms"];
 // A local href names a shipped file, the way GitHub Pages serves it (/privacy serves privacy.html).
@@ -290,6 +295,58 @@ function checkLegalMeta() {
 
 checkLegalMeta();
 
+// ---------- GEO I1 unit 3: robots.txt, sitemap.xml, llms.txt and the "Listed on" row ----------
+const DESCRIPTION = "iBridge lets Claude and other AI assistants read and manage your iCloud Mail, Calendar and Contacts.";
+const SITEMAP_URLS = [`${SITE_URL}/`, `${SITE_URL}/privacy`, `${SITE_URL}/terms`];
+const LISTED_ON = [["crates.io", CRATES], ["MCP Registry", REGISTRY], ["Glama", GLAMA]];
+// Crawl files are not HTML, so the scan above misses them: every URL in them is this site's own or allow-listed.
+function assertUrlsKnown(name, text) {
+  for (const [url] of text.matchAll(/https?:\/\/[^\s"'<>)\\]+/g)) {
+    if (url.startsWith(`${SITE_URL}/`)) assert(resolvesLocally(url.slice(SITE_URL.length + 1) || "index.html"), `${name}: ${url} names no shipped file`);
+    else assert(ALLOWED_EXTERNAL.has(url) || url === "http://www.sitemaps.org/schemas/sitemap/0.9", `${name}: unapproved URL ${url}`);
+  }
+}
+function checkCrawlFiles() {
+  const robots = read(join(PUBLIC, "robots.txt"));
+  assert(robots !== "", "site/public/robots.txt is missing");
+  const lines = robots.split("\n").map((l) => l.trim()).filter(Boolean);
+  assert(lines.includes("User-agent: *") && lines.includes("Allow: /"), "robots.txt: one wildcard group that allows everything");
+  assert(!lines.some((l) => /^Disallow:\s*\S/.test(l)), "robots.txt: nothing is disallowed");
+  assert(lines.filter((l) => /^User-agent:/i.test(l)).length === 1, "robots.txt: a single User-agent group, no named crawler lists");
+  assert(lines.includes(`Sitemap: ${SITE_URL}/sitemap.xml`), "robots.txt: must point at the sitemap");
+
+  const sitemap = read(join(PUBLIC, "sitemap.xml"));
+  assert(sitemap.includes('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'), "sitemap.xml: missing or wrong urlset");
+  const locs = [...sitemap.matchAll(/<loc>([^<]*)<\/loc>/g)].map((m) => m[1]);
+  assert(JSON.stringify(locs) === JSON.stringify(SITEMAP_URLS), `sitemap.xml: urls must be exactly ${SITEMAP_URLS.join(", ")} (found ${locs.join(", ") || "none"})`);
+  assertUrlsKnown("sitemap.xml", sitemap);
+
+  const llms = read(join(PUBLIC, "llms.txt"));
+  assert(llms !== "", "site/public/llms.txt is missing");
+  assert(llms.startsWith("# iBridge\n\n> "), "llms.txt: must start with an H1 and a blockquote summary (llmstxt.org)");
+  assert(llms.includes(`> ${DESCRIPTION}`), "llms.txt: the summary must be the page description");
+  for (const want of [`[Home](${SITE_URL}/)`, `[Privacy policy](${SITE_URL}/privacy)`, `[Terms of use](${SITE_URL}/terms)`, `[Source code](${GITHUB})`, `[Connector](${CONNECTOR})`, `[crates.io](${CRATES})`]) {
+    assert(llms.includes(want), `llms.txt: missing link ${want}`);
+  }
+  assert(!/reminders?|chatgpt|\bhosted\b/i.test(llms), "llms.txt: banned wording");
+  assertUrlsKnown("llms.txt", llms);
+
+  // The "Listed on" row: the footer of the homepage, three links to other sites.
+  const footer = (read(join(PUBLIC, "index.html")).match(/<footer\b[\s\S]*?<\/footer>/) || [""])[0];
+  const row = (footer.match(/<[a-z]+\b[^>]*class="listed-on"[^>]*>[\s\S]*?<\/ul>/) || [""])[0];
+  assert(row !== "", "homepage footer: missing the .listed-on row");
+  assert(visibleText(row).startsWith("Listed on "), 'the row must be labelled "Listed on"');
+  const links = [...row.matchAll(/<a\b[^>]*>[^<]*<\/a>/g)].map((m) => m[0]);
+  assert(links.length === 3, `the row must hold three links (found ${links.length})`);
+  for (const [label, url] of LISTED_ON) {
+    const tag = links.find((l) => l.includes(`href="${url}"`)) ?? "";
+    assert(tag.endsWith(`>${label}</a>`), `the row must link ${label} to ${url}`);
+    assert(/target="_blank"/.test(tag) && /rel="noopener noreferrer"/.test(tag), `${label}: target="_blank" rel="noopener noreferrer" required`);
+  }
+}
+
+checkCrawlFiles();
+
 // ---------- Unit 2: icons and metadata ----------
 function pngSize(file) {
   const b = existsSync(file) ? readFileSync(file) : Buffer.alloc(0);
@@ -371,7 +428,7 @@ function checkPagesConfig() {
 }
 
 const notFoundPage = () => read(join(PUBLIC, "404.html")) || "Not found";
-const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json", ".txt": "text/plain; charset=utf-8", ".xml": "application/xml" };
 // Serves site/public the way GitHub Pages does: no custom headers, /privacy serves privacy.html, 404.html (status 404) for unknown paths.
 function serve() {
   const server = createServer((req, res) => {
@@ -401,6 +458,10 @@ async function checkRendered() {
   // Pages behaviour: extension-less paths resolve to .html, unknown paths get 404.html with status 404.
   for (const [path, status] of [["/privacy", 200], ["/terms", 200], ["/does-not-exist", 404], ["/a/b/c", 404]]) {
     assert((await fetch(origin + path)).status === status, `${path} must answer ${status}`);
+  }
+  for (const [path, type, start] of [["/robots.txt", "text/plain", "User-agent: *"], ["/sitemap.xml", "application/xml", "<?xml"], ["/llms.txt", "text/plain", "# iBridge"]]) {
+    const res = await fetch(origin + path);
+    assert(res.status === 200 && res.headers.get("content-type").startsWith(type) && (await res.text()).startsWith(start), `${path} must answer 200 as ${type} and start with ${start}`);
   }
   await checkOgTile(browser, origin);
   const viewports = [

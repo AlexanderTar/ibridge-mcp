@@ -23,3 +23,10 @@ cd site && npm ci && node scripts/check.mjs
 The check covers page copy, links, metadata, the meta CSP on every page, `CNAME`, the Pages workflow, and a rendered pass (axe, layout, console and CSP violations) against a local server that mimics Pages (`/privacy` → `privacy.html`, `404.html` for unknown paths). It needs Chrome (`CHROME_PATH` to override).
 
 Design files in `design/` are the source for `public/assets/`; run `node scripts/sync-design.mjs` after changing them.
+
+## Crawl files, JSON-LD and the effective date
+
+- `public/robots.txt`, `sitemap.xml` and `llms.txt` list the three pages (`/`, `/privacy`, `/terms`). Add a page to the sitemap and `llms.txt` when you add one; `check.mjs` pins all three files and every URL in them.
+- The homepage carries a JSON-LD `@graph` (SoftwareApplication with three Offers, SoftwareSourceCode). It is a data block, so the CSP stays `script-src 'self'`. `check.mjs` compares the Offer prices with the visible prices: change both together.
+- `privacy.html` and `terms.html` show "Effective <date>", the date of the last change to the legal wording. Update the date in both pages and in `EFFECTIVE` in `check.mjs` when the wording changes (not for link or markup changes).
+- The footer's "Listed on" row links crates.io, the MCP Registry and Glama; each URL is in `ALLOWED_EXTERNAL` by name.

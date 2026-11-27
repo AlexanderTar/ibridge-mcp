@@ -404,6 +404,12 @@ function checkPagesConfig() {
     for (const want of ["actions/configure-pages", "actions/upload-pages-artifact", "actions/deploy-pages", "site/public", "node site/scripts/check.mjs", "pages: write", "id-token: write"]) {
       assert(workflow.includes(want), `pages.yml must contain ${want}`);
     }
+    // After a successful deploy the Cloudflare cache for ibridge.fyi is purged; the purge script's own tests run in the check job.
+    const deployAt = workflow.indexOf("actions/deploy-pages");
+    const purgeAt = workflow.indexOf("node site/scripts/purge-cloudflare.mjs");
+    assert(purgeAt !== -1 && purgeAt > deployAt, "pages.yml: a step running node site/scripts/purge-cloudflare.mjs must follow actions/deploy-pages");
+    assert(/CLOUDFLARE_API_TOKEN:\s*\$\{\{\s*secrets\.CLOUDFLARE_API_TOKEN\s*\}\}/.test(workflow), "pages.yml: the purge step must read the CLOUDFLARE_API_TOKEN repo secret through env");
+    assert(workflow.indexOf("node --test site/scripts/purge-cloudflare.test.mjs") !== -1 && workflow.indexOf("node --test site/scripts/purge-cloudflare.test.mjs") < workflow.indexOf("deploy:"), "pages.yml: the check job must run node --test site/scripts/purge-cloudflare.test.mjs");
   }
   const policies = new Set();
   for (const name of PAGES) {

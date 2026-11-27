@@ -6,6 +6,8 @@ The product site at https://ibridge.fyi: static files in `public/`, no build ste
 
 `.github/workflows/pages.yml` publishes `site/public` on every push to `main` that touches `site/**` (and on manual runs). It runs `node site/scripts/check.mjs` first and deploys only if that passes. `public/CNAME` holds the custom domain `ibridge.fyi`; keep it, or Pages drops the domain on the next deploy. DNS for `ibridge.fyi` stays on Vercel DNS and points at GitHub Pages; the site itself is not on Vercel.
 
+After a successful deploy the workflow runs `node site/scripts/purge-cloudflare.mjs`, which clears Cloudflare's cache for `ibridge.fyi` with the `CLOUDFLARE_API_TOKEN` repo secret (Zone Read and Cache Purge only). It looks the zone up by name; a missing or not yet active zone (it stays pending until the nameserver switch) logs a notice and passes, and an active zone whose purge fails fails the job. Its tests (`node --test site/scripts/purge-cloudflare.test.mjs`, fetch stubbed) run in the check job. Never print the token.
+
 Pages behaviour the site relies on:
 
 - `/privacy` and `/terms` are served from `privacy.html` and `terms.html`. Link to the extension-less paths.

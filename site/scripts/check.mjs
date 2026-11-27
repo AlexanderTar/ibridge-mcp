@@ -43,7 +43,9 @@ const CONNECTOR = "https://mcp.ibridge.fyi/mcp";
 const GITHUB = "https://github.com/AlexanderTar/ibridge-mcp";
 const ACCOUNT = "https://mcp.ibridge.fyi/account";
 const CRATES = "https://crates.io/crates/ibridge";
-const REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers/io.github.AlexanderTar%2Fibridge/versions/latest";
+// The registry's HTML home page, filtered to this server (the /v0 API URLs return raw JSON, not a page).
+const REGISTRY = "https://registry.modelcontextprotocol.io/?q=io.github.AlexanderTar/ibridge";
+const LICENSE_URL = "https://www.apache.org/licenses/LICENSE-2.0";
 const GLAMA = "https://glama.ai/mcp/servers/AlexanderTar/ibridge-mcp";
 // Links to other sites. Privacy and Terms are pages of this site (/privacy, /terms), not links to mcp.ibridge.fyi.
 const ALLOWED_EXTERNAL = new Set([
@@ -51,8 +53,9 @@ const ALLOWED_EXTERNAL = new Set([
   `${GITHUB}/blob/main/docs/security-model.md`,
   "https://support.apple.com/102654",
   "https://schema.org", // the JSON-LD @context: a vocabulary name, never fetched
-  // The "Listed on" row: each URL was fetched and resolves (crates.io API, registry API, Glama page) on 2026-11-27.
+  // The "Listed on" row: each URL was fetched and resolves (crates.io API, registry search page, Glama page) on 2026-11-27.
   CRATES, REGISTRY, GLAMA,
+  LICENSE_URL, // JSON-LD license, the full Apache-2.0 text
 ]);
 const LOCAL_PAGES = ["/privacy", "/terms"];
 // A local href names a shipped file, the way GitHub Pages serves it (/privacy serves privacy.html).
@@ -194,7 +197,7 @@ function checkJsonLd() {
   assert(app["@id"] === `${SITE_URL}/#software` && app.name === "iBridge" && app.url === `${SITE_URL}/`, "JSON-LD: SoftwareApplication @id, name and url");
   assert(app.description === "iBridge lets Claude and other AI assistants read and manage your iCloud Mail, Calendar and Contacts.", "JSON-LD: description must equal the page description");
   assert(app.applicationCategory === "UtilitiesApplication" && app.operatingSystem === "Any", "JSON-LD: applicationCategory UtilitiesApplication and operatingSystem Any");
-  assert(app.license === "Apache-2.0", "JSON-LD: license must be Apache-2.0, as the page says");
+  assert(app.license === LICENSE_URL, "JSON-LD: license must be the Apache-2.0 license URL, as the page says Apache-2.0");
   // Offers: prices equal the visible prices. Monthly and yearly come from the pricing card, free from the open-source card.
   const visible = visibleText(html);
   const shown = Object.fromEntries([...visible.matchAll(/US\$(\d+\.\d{2})\/(month|year)/g)].map((m) => [m[2], m[1]]));
@@ -207,8 +210,8 @@ function checkJsonLd() {
   assert(byName["Yearly"]?.price === shown.year, `JSON-LD: Yearly price must equal the visible US$${shown.year}`);
   assert(byName["Self-hosted"]?.price === "0", "JSON-LD: Self-hosted price must be 0, matching the visible Free");
   assert(offers.every((o) => o.url === `${SITE_URL}/#pricing`), "JSON-LD: every Offer links to the pricing section");
-  assert(source?.["@id"] === `${SITE_URL}/#source` && source.codeRepository === GITHUB && source.programmingLanguage === "Rust" && source.license === "Apache-2.0" && source.targetProduct?.["@id"] === app["@id"],
-    "JSON-LD: SoftwareSourceCode must name the repository, Rust, Apache-2.0 and point at the application");
+  assert(source?.["@id"] === `${SITE_URL}/#source` && source.codeRepository === GITHUB && source.programmingLanguage === "Rust" && source.license === LICENSE_URL && source.targetProduct?.["@id"] === app["@id"],
+    "JSON-LD: SoftwareSourceCode must name the repository, Rust, the Apache-2.0 license URL and point at the application");
 }
 
 checkJsonLd();

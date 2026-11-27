@@ -24,6 +24,37 @@
 <meta name="twitter:title" content="iBridge · Connect iCloud to your AI assistant">
 <meta name="twitter:description" content="iBridge lets Claude and other AI assistants read and manage your iCloud Mail, Calendar and Contacts.">
 <meta name="twitter:image" content="https://ibridge.fyi/og.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://ibridge.fyi/#software",
+      "name": "iBridge",
+      "url": "https://ibridge.fyi/",
+      "description": "iBridge lets Claude and other AI assistants read and manage your iCloud Mail, Calendar and Contacts.",
+      "applicationCategory": "UtilitiesApplication",
+      "operatingSystem": "Any",
+      "license": "Apache-2.0",
+      "offers": [
+        {"@type": "Offer", "name": "Monthly", "price": "1.99", "priceCurrency": "USD", "url": "https://ibridge.fyi/#pricing"},
+        {"@type": "Offer", "name": "Yearly", "price": "19.99", "priceCurrency": "USD", "url": "https://ibridge.fyi/#pricing"},
+        {"@type": "Offer", "name": "Self-hosted", "price": "0", "priceCurrency": "USD", "url": "https://ibridge.fyi/#pricing"}
+      ]
+    },
+    {
+      "@type": "SoftwareSourceCode",
+      "@id": "https://ibridge.fyi/#source",
+      "name": "iBridge",
+      "codeRepository": "https://github.com/AlexanderTar/ibridge-mcp",
+      "programmingLanguage": "Rust",
+      "license": "Apache-2.0",
+      "targetProduct": {"@id": "https://ibridge.fyi/#software"}
+    }
+  ]
+}
+</script>
 <link rel="stylesheet" href="assets/tokens.css">
 <link rel="stylesheet" href="assets/components.css">
 <link rel="stylesheet" href="assets/page.css">

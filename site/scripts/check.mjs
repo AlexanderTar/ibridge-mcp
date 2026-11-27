@@ -47,6 +47,7 @@ const ALLOWED_EXTERNAL = new Set([
   CONNECTOR, ACCOUNT, GITHUB,
   `${GITHUB}/blob/main/docs/security-model.md`,
   "https://support.apple.com/102654",
+  "https://schema.org", // the JSON-LD @context: a vocabulary name, never fetched
 ]);
 const LOCAL_PAGES = ["/privacy", "/terms"];
 // A local href names a shipped file, the way GitHub Pages serves it (/privacy serves privacy.html).
@@ -170,6 +171,43 @@ function checkPage() {
 
 checkPage();
 
+// ---------- GEO I1 unit 1: JSON-LD on the homepage ----------
+// The block is data (type application/ld+json), so the CSP keeps script-src 'self'; the rendered pass below records no violation for it.
+const SITE_URL = "https://ibridge.fyi";
+const SCHEMA_ORG = "https://schema.org";
+function checkJsonLd() {
+  const html = read(join(PUBLIC, "index.html"));
+  const blocks = [...html.matchAll(/<script\b[^>]*\btype="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+  assert(blocks.length === 1, `index.html: expected exactly one JSON-LD block, found ${blocks.length}`);
+  let data;
+  try { data = JSON.parse(blocks[0] ?? ""); } catch (e) { return fail(`index.html: JSON-LD is not valid JSON (${e.message})`); }
+  assert(data["@context"] === SCHEMA_ORG, `JSON-LD @context must be ${SCHEMA_ORG}`);
+  const graph = data["@graph"] ?? [];
+  const app = graph.find((n) => n["@type"] === "SoftwareApplication");
+  const source = graph.find((n) => n["@type"] === "SoftwareSourceCode");
+  if (!app) return fail("JSON-LD: SoftwareApplication node missing");
+  assert(app["@id"] === `${SITE_URL}/#software` && app.name === "iBridge" && app.url === `${SITE_URL}/`, "JSON-LD: SoftwareApplication @id, name and url");
+  assert(app.description === "iBridge lets Claude and other AI assistants read and manage your iCloud Mail, Calendar and Contacts.", "JSON-LD: description must equal the page description");
+  assert(app.applicationCategory === "UtilitiesApplication" && app.operatingSystem === "Any", "JSON-LD: applicationCategory UtilitiesApplication and operatingSystem Any");
+  assert(app.license === "Apache-2.0", "JSON-LD: license must be Apache-2.0, as the page says");
+  // Offers: prices equal the visible prices. Monthly and yearly come from the pricing card, free from the open-source card.
+  const visible = visibleText(html);
+  const shown = Object.fromEntries([...visible.matchAll(/US\$(\d+\.\d{2})\/(month|year)/g)].map((m) => [m[2], m[1]]));
+  assert(shown.month === "1.99" && shown.year === "19.99", `visible prices changed: ${JSON.stringify(shown)}`);
+  assert(/Open source Free /.test(visible), "visible text must show the open-source card as Free");
+  const offers = app.offers ?? [];
+  assert(offers.length === 3 && offers.every((o) => o["@type"] === "Offer" && o.priceCurrency === "USD"), "JSON-LD: three Offers in USD");
+  const byName = Object.fromEntries(offers.map((o) => [o.name, o]));
+  assert(byName["Monthly"]?.price === shown.month, `JSON-LD: Monthly price must equal the visible US$${shown.month}`);
+  assert(byName["Yearly"]?.price === shown.year, `JSON-LD: Yearly price must equal the visible US$${shown.year}`);
+  assert(byName["Self-hosted"]?.price === "0", "JSON-LD: Self-hosted price must be 0, matching the visible Free");
+  assert(offers.every((o) => o.url === `${SITE_URL}/#pricing`), "JSON-LD: every Offer links to the pricing section");
+  assert(source?.["@id"] === `${SITE_URL}/#source` && source.codeRepository === GITHUB && source.programmingLanguage === "Rust" && source.license === "Apache-2.0" && source.targetProduct?.["@id"] === app["@id"],
+    "JSON-LD: SoftwareSourceCode must name the repository, Rust, Apache-2.0 and point at the application");
+}
+
+checkJsonLd();
+
 // ---------- Round 2: /privacy and /terms are pages of this site ----------
 // Text is the hosted iBridge instance's policy with billing and Sign in with Apple on (crates/ibridge-hosted/templates).
 const CONTACT = "taraymovich@gmail.com";
@@ -217,7 +255,6 @@ function checkLegal() {
 checkLegal();
 
 // ---------- Unit 2: icons and metadata ----------
-const SITE_URL = "https://ibridge.fyi";
 function pngSize(file) {
   const b = existsSync(file) ? readFileSync(file) : Buffer.alloc(0);
   const ok = b.length > 24 && b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));

@@ -264,6 +264,7 @@ where
             start: params.start,
             end: params.end.unwrap_or_default(),
             time_zone: params.time_zone,
+            attendees: None,
         };
         let _permit = self.permit().await?;
         let created = try_cal!(self.calendar.create_event(&calendar, &draft).await);
@@ -323,6 +324,7 @@ where
             start: params.start.unwrap_or_default(),
             end: params.end.unwrap_or_default(),
             time_zone: params.time_zone,
+            attendees: None,
         };
         let fresh = try_cal!(
             self.calendar

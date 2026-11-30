@@ -5,6 +5,7 @@
 use calcard::common::PartialDateTime;
 use calcard::icalendar::{
     ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarEntry, ICalendarParameter,
+    ICalendarParameterName, ICalendarParticipationRole, ICalendarParticipationStatus,
     ICalendarProperty, ICalendarStatus, ICalendarValue, ICalendarValueType,
 };
 use chrono::{
@@ -69,8 +70,46 @@ pub(crate) fn is_recurring(component: &ICalendarComponent) -> bool {
 pub(crate) fn attendees(component: &ICalendarComponent) -> Vec<String> {
     component
         .properties(&ICalendarProperty::Attendee)
-        .filter_map(|entry| entry.calendar_address().map(str::to_owned))
+        .filter_map(plain_address)
         .collect()
+}
+
+/// The email address of an `ORGANIZER` or `ATTENDEE` entry.
+///
+/// iCloud stores its own users as `;EMAIL=<address>:/<token>/principal/`, with a
+/// path where the address would be. The `EMAIL` parameter then holds the address.
+pub(crate) fn plain_address(entry: &ICalendarEntry) -> Option<String> {
+    let value = entry.calendar_address()?;
+    if value.contains('@') {
+        return Some(value.to_owned());
+    }
+    entry
+        .parameter(&ICalendarParameterName::Email)
+        .and_then(|email| email.as_text())
+        .map(|email| calcard::icalendar::utils::strip_mailto_scheme(email).to_owned())
+        .or_else(|| Some(value.to_owned()))
+}
+
+/// Who an invitation comes from and who it goes to.
+pub(crate) struct Invite<'a> {
+    /// The account's preferred calendar address.
+    pub(crate) organizer: &'a str,
+    /// Guest addresses, already checked.
+    pub(crate) guests: &'a [String],
+}
+
+fn mailto(property: ICalendarProperty, address: &str) -> ICalendarEntry {
+    text_entry(property, &format!("mailto:{address}"))
+}
+
+/// An `ATTENDEE` that asks for a reply and has not given one.
+fn guest_entry(address: &str, partstat: ICalendarParticipationStatus) -> ICalendarEntry {
+    mailto(ICalendarProperty::Attendee, address)
+        .with_param(ICalendarParameter::rsvp(true))
+        .with_param(ICalendarParameter::partstat(partstat))
+        .with_param(ICalendarParameter::role(
+            ICalendarParticipationRole::ReqParticipant,
+        ))
 }
 
 /// Alarm triggers of the component's `VALARM` children.
@@ -252,6 +291,7 @@ pub(crate) fn new_event_text(
     uid: &str,
     now: DateTime<Utc>,
     draft: &EventDraft,
+    invite: Option<&Invite<'_>>,
 ) -> Result<String, CoreError> {
     let (start, end) = draft_times(draft)?;
     let mut root = ICalendarComponent::new(ICalendarComponentType::VCalendar);
@@ -274,6 +314,17 @@ pub(crate) fn new_event_text(
         event
             .entries
             .push(text_entry(ICalendarProperty::Description, description));
+    }
+    if let Some(invite) = invite {
+        event
+            .entries
+            .push(mailto(ICalendarProperty::Organizer, invite.organizer));
+        for guest in invite.guests {
+            event.entries.push(guest_entry(
+                guest,
+                ICalendarParticipationStatus::NeedsAction,
+            ));
+        }
     }
     let mut ical = ICalendar {
         components: vec![root, event],
@@ -746,6 +797,7 @@ mod tests {
             start: "2026-11-16T11:00:00Z".to_owned(),
             end: "2026-11-16T12:00:00Z".to_owned(),
             time_zone: None,
+            attendees: None,
         }
     }
 

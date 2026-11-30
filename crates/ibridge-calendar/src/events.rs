@@ -14,6 +14,7 @@ use ibridge_core::{
 
 use crate::CalDavProvider;
 use crate::collections::{Collection, Home, protocol, status_error};
+use crate::guests;
 use crate::ical::{self, Granularity};
 use crate::recurrence::{self, Occurrence, Window, format_instant, zone_name};
 
@@ -72,6 +73,16 @@ impl CalendarProvider for CalDavProvider {
         calendar: &ResourcePath,
         draft: &EventDraft,
     ) -> Result<ResourcePath, CoreError> {
+        // Everything that can refuse a guest list runs before the first request.
+        let guests = checked_guests(draft)?;
+        let reservation = guests
+            .as_ref()
+            .map(|list| self.guests.admit(list.len()))
+            .transpose()?;
+        let organizer = match &guests {
+            Some(list) => Some(self.organizer_for(list).await?),
+            None => None,
+        };
         let home = self.home().await?;
         let collections = self.collections(&home).await?;
         let key = calendar.as_str().trim_end_matches('/');
@@ -85,12 +96,19 @@ impl CalendarProvider for CalDavProvider {
             ));
         }
         let uid = new_uid()?;
-        let text = ical::new_event_text(&uid, Utc::now(), draft)?;
+        let invite = guests
+            .as_deref()
+            .zip(organizer.as_deref())
+            .map(|(guests, organizer)| ical::Invite { organizer, guests });
+        let text = ical::new_event_text(&uid, Utc::now(), draft, invite.as_ref())?;
         let path =
             ResourcePath::try_from(format!("{key}/{uid}.ics").as_str()).map_err(|_| protocol())?;
         self.client
             .put_new(&home.url_of(path.as_str()), &text, ICS_TYPE)
             .await?;
+        if let Some(reservation) = reservation {
+            reservation.commit();
+        }
         Ok(path)
     }
 
@@ -122,6 +140,14 @@ impl CalendarProvider for CalDavProvider {
     }
 }
 
+/// The guests a draft names, checked, or `None` when it names none.
+fn checked_guests(draft: &EventDraft) -> Result<Option<Vec<String>>, CoreError> {
+    match &draft.attendees {
+        Some(list) if !list.is_empty() => guests::validate(list).map(Some),
+        _ => Ok(None),
+    }
+}
+
 /// Events read so far, each with the instant it starts at, and the items skipped.
 #[derive(Default)]
 struct Found {
@@ -149,6 +175,16 @@ pub(crate) fn new_uid() -> Result<String, CoreError> {
 }
 
 impl CalDavProvider {
+    /// The address invitations come from. Refuses a guest list that holds one of
+    /// the account's own addresses.
+    async fn organizer_for(&self, guests: &[String]) -> Result<String, CoreError> {
+        let addresses = self.client.calendar_addresses().await?;
+        guests::reject_own(guests, &addresses.all)?;
+        addresses.preferred.ok_or(CoreError::Unsupported(
+            "invitations: iCloud lists no calendar address for this account",
+        ))
+    }
+
     /// Reads one resource with its `ETag`.
     pub(crate) async fn fetch(&self, path: &ResourcePath) -> Result<Fetched, CoreError> {
         let home = self.home().await?;
@@ -627,6 +663,7 @@ mod tests {
             start: start.to_owned(),
             end: end.to_owned(),
             time_zone: None,
+            attendees: None,
         }
     }
 

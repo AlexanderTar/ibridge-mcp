@@ -415,6 +415,53 @@ mod tests {
         assert_eq!(sequence(event), 1);
     }
 
+    /// A weekly event whose second occurrence moved and carries its own guest lines.
+    const WITH_OVERRIDE: &str = "RRULE:FREQ=WEEKLY;COUNT=3\n\
+        ORGANIZER;CN=Me:mailto:organizer@example.com\n\
+        ATTENDEE;RSVP=TRUE;PARTSTAT=ACCEPTED;ROLE=REQ-PARTICIPANT:mailto:a@example.com\n\
+        ATTENDEE;RSVP=TRUE;PARTSTAT=DECLINED;ROLE=REQ-PARTICIPANT:mailto:b@example.com\n\
+        END:VEVENT\nBEGIN:VEVENT\nUID:inv-1\nDTSTAMP:20261101T000000Z\n\
+        RECURRENCE-ID:20261217T150000Z\nDTSTART:20261217T160000Z\nDTEND:20261217T163000Z\n\
+        SUMMARY:Planning\nSEQUENCE:2\n\
+        ORGANIZER;CN=Me:mailto:organizer@example.com\n\
+        ATTENDEE;RSVP=TRUE;PARTSTAT=TENTATIVE;ROLE=REQ-PARTICIPANT:mailto:a@example.com\n\
+        ATTENDEE;RSVP=TRUE;PARTSTAT=DECLINED;ROLE=REQ-PARTICIPANT:mailto:b@example.com\n";
+
+    #[tokio::test]
+    async fn a_series_guest_change_reaches_the_moved_occurrences_too() {
+        let (fake, provider) = setup().await;
+        let (path, etag) = put_event(&fake, WITH_OVERRIDE);
+        provider
+            .update_event(
+                &path,
+                &etag,
+                &guests_only(&["a@example.com", "c@example.com"]),
+                &UpdateScope::Series,
+            )
+            .await
+            .expect("replace the guests of the series");
+        let stored = stored(&fake, &path);
+        let overrides: Vec<_> = stored
+            .components
+            .iter()
+            .filter(|c| c.has_property(&ICalendarProperty::RecurrenceId))
+            .collect();
+        assert_eq!(overrides.len(), 1);
+        let moved = overrides[0];
+        assert_eq!(guest_addresses(moved), ["a@example.com", "c@example.com"]);
+        assert_eq!(
+            partstat_of(moved, "a@example.com").as_deref(),
+            Some("TENTATIVE"),
+            "a retained guest keeps the reply given for that occurrence"
+        );
+        assert_eq!(
+            sequence(moved),
+            3,
+            "the occurrence's own SEQUENCE is raised"
+        );
+        assert_eq!(sequence(event(&stored)), 1);
+    }
+
     #[tokio::test]
     async fn a_guestless_event_gains_an_organizer_with_its_first_guests() {
         let (fake, provider) = setup().await;

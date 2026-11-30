@@ -386,6 +386,19 @@ pub(crate) fn update_event_text(
         None => {}
     }
     mark_changed(component, &before, now);
+    if let (Some(change), UpdateScope::Series) = (guests, scope) {
+        // Moved or edited occurrences carry their own guest lines; the series
+        // list replaces those too, so nobody keeps getting mail for them.
+        for other in &mut ical.components {
+            let is_override = other.component_type == ICalendarComponentType::VEvent
+                && other.has_property(&ICalendarProperty::RecurrenceId);
+            if is_override {
+                let before = moments(other);
+                set_guests(other, change)?;
+                mark_changed(other, &before, now);
+            }
+        }
+    }
     ical.add_missing_timezones();
     Ok(ical.to_string())
 }

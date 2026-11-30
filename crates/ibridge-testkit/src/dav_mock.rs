@@ -23,6 +23,14 @@ const HOME: &str = "/ada/calendars/";
 /// Address-book home path, relative to the server root.
 const CARD_HOME: &str = "/ada/carddavhome/";
 
+/// What the principal answers `calendar-user-address-set` with unless a test
+/// sets its own: iCloud's shape, with the preferred address marked and not the
+/// Apple ID, then the Apple ID, a principal path and a `urn:uuid`.
+const ADDRESS_SET: &str = "<href>/principals/ada/</href>\
+    <href preferred=\"1\">mailto:organizer@example.com</href>\
+    <href>mailto:ada@icloud.com</href>\
+    <href>urn:uuid:7A6B2C1D-0000-4000-8000-000000000001</href>";
+
 /// Which DAV dialect the fake speaks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Flavor {
@@ -75,6 +83,7 @@ struct State {
     log: Vec<LoggedRequest>,
     counter: u64,
     fail_next_put: Option<u16>,
+    address_set: Option<String>,
 }
 
 /// An in-memory `CalDAV` server. Dropping it stops the listener.
@@ -169,6 +178,12 @@ impl FakeCalDav {
             );
         }
         etag
+    }
+
+    /// Replaces the `href` elements the principal lists in
+    /// `calendar-user-address-set`.
+    pub fn set_calendar_user_addresses(&self, hrefs_xml: &str) {
+        self.lock().address_set = Some(hrefs_xml.to_owned());
     }
 
     /// Makes the next `PUT` answer `status` and store nothing, as when another
@@ -268,6 +283,17 @@ fn propfind(state: &State, request: &LoggedRequest) -> ResponseTemplate {
                 "<response><href>/</href><propstat><prop><current-user-principal>\
              <href>{PRINCIPAL}</href></current-user-principal></prop>\
              <status>HTTP/1.1 200 OK</status></propstat></response>"
+            ),
+        );
+    }
+    if request.body.contains("calendar-user-address-set") {
+        let hrefs = state.address_set.as_deref().unwrap_or(ADDRESS_SET);
+        return multistatus(
+            state.flavor,
+            &format!(
+                "<response><href>{PRINCIPAL}</href><propstat><prop><C:calendar-user-address-set>\
+                 {hrefs}</C:calendar-user-address-set></prop>\
+                 <status>HTTP/1.1 200 OK</status></propstat></response>"
             ),
         );
     }

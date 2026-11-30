@@ -52,6 +52,10 @@ pub struct CreateEventParams {
     /// IANA time zone name, such as Europe/Berlin. Omit for UTC.
     #[serde(default)]
     pub time_zone: Option<String>,
+    /// Guests' email addresses, one plain address each (name@example.com), at most 50.
+    /// iCloud emails each one an invitation. Omit for an event with no guests.
+    #[serde(default)]
+    pub attendees: Option<Vec<String>>,
 }
 
 /// Arguments for `calendar_update_event`.
@@ -80,6 +84,12 @@ pub struct UpdateEventParams {
     /// Omit to change the whole series. Changing one occurrence needs `start` and `end`.
     #[serde(default)]
     pub occurrence: Option<String>,
+    /// The whole new guest list for the series, one plain address each, at most 50. It
+    /// replaces the old list: iCloud emails an invitation to each added guest and a
+    /// cancellation to each removed one. An empty list removes every guest. Omit to
+    /// leave the guests alone. Not allowed with `occurrence`. Leave your own address out.
+    #[serde(default)]
+    pub attendees: Option<Vec<String>>,
 }
 
 /// Arguments for the delete tools.

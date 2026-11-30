@@ -86,6 +86,11 @@ pub struct EventDraft {
     /// IANA zone name for `start` and `end`. `None` writes UTC or a date; on
     /// update it falls back to the zone the event is already in.
     pub time_zone: Option<String>,
+    /// Guest addresses. `None` writes none on create and leaves the event's
+    /// guests alone on update; `Some` on update is the whole new guest list
+    /// (`Some(vec![])` removes every guest). iCloud emails each guest an
+    /// invitation, an update or a cancellation when the list or the event changes.
+    pub attendees: Option<Vec<String>>,
 }
 
 /// Which part of a recurring event an update changes.

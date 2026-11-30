@@ -94,6 +94,7 @@ async fn live_calendar_smoke() {
                 start: "2026-12-15T10:00:00Z".to_owned(),
                 end: "2026-12-15T11:00:00Z".to_owned(),
                 time_zone: None,
+                attendees: None,
             },
         )
         .await

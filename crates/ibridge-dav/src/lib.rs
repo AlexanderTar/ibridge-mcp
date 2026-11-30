@@ -10,7 +10,7 @@ mod redirect;
 mod sync;
 
 pub use client::{DavClient, DavHttp, Exchange};
-pub use discovery::{CollectionHome, DavValidator};
+pub use discovery::{CalendarAddresses, CollectionHome, DavValidator};
 pub use error::DavError;
 pub use sync::{SyncReport, SyncedItem};
 

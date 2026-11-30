@@ -5,6 +5,7 @@
 use calcard::common::PartialDateTime;
 use calcard::icalendar::{
     ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarEntry, ICalendarParameter,
+    ICalendarParameterName, ICalendarParticipationRole, ICalendarParticipationStatus,
     ICalendarProperty, ICalendarStatus, ICalendarValue, ICalendarValueType,
 };
 use chrono::{
@@ -69,8 +70,56 @@ pub(crate) fn is_recurring(component: &ICalendarComponent) -> bool {
 pub(crate) fn attendees(component: &ICalendarComponent) -> Vec<String> {
     component
         .properties(&ICalendarProperty::Attendee)
-        .filter_map(|entry| entry.calendar_address().map(str::to_owned))
+        .filter_map(plain_address)
         .collect()
+}
+
+/// The email address of an `ORGANIZER` or `ATTENDEE` entry.
+///
+/// iCloud stores its own users as `;EMAIL=<address>:/<token>/principal/`, with a
+/// path where the address would be. The `EMAIL` parameter then holds the address.
+pub(crate) fn plain_address(entry: &ICalendarEntry) -> Option<String> {
+    let value = entry.calendar_address()?;
+    if value.contains('@') {
+        return Some(value.to_owned());
+    }
+    entry
+        .parameter(&ICalendarParameterName::Email)
+        .and_then(|email| email.as_text())
+        .map(|email| calcard::icalendar::utils::strip_mailto_scheme(email).to_owned())
+        .or_else(|| Some(value.to_owned()))
+}
+
+/// Who an invitation comes from and who it goes to.
+pub(crate) struct Invite<'a> {
+    /// The account's preferred calendar address.
+    pub(crate) organizer: &'a str,
+    /// Guest addresses, already checked.
+    pub(crate) guests: &'a [String],
+}
+
+/// A new guest list for an existing event, replacing its guests.
+pub(crate) struct GuestChange<'a> {
+    /// The account's preferred calendar address, for an event with no organizer yet.
+    pub(crate) organizer: &'a str,
+    /// Every address of the account, lowercased.
+    pub(crate) own: &'a [String],
+    /// The whole new guest list, already checked.
+    pub(crate) guests: &'a [String],
+}
+
+fn mailto(property: ICalendarProperty, address: &str) -> ICalendarEntry {
+    text_entry(property, &format!("mailto:{address}"))
+}
+
+/// An `ATTENDEE` that asks for a reply and has not given one.
+fn guest_entry(address: &str, partstat: ICalendarParticipationStatus) -> ICalendarEntry {
+    mailto(ICalendarProperty::Attendee, address)
+        .with_param(ICalendarParameter::rsvp(true))
+        .with_param(ICalendarParameter::partstat(partstat))
+        .with_param(ICalendarParameter::role(
+            ICalendarParticipationRole::ReqParticipant,
+        ))
 }
 
 /// Alarm triggers of the component's `VALARM` children.
@@ -252,6 +301,7 @@ pub(crate) fn new_event_text(
     uid: &str,
     now: DateTime<Utc>,
     draft: &EventDraft,
+    invite: Option<&Invite<'_>>,
 ) -> Result<String, CoreError> {
     let (start, end) = draft_times(draft)?;
     let mut root = ICalendarComponent::new(ICalendarComponentType::VCalendar);
@@ -275,6 +325,17 @@ pub(crate) fn new_event_text(
             .entries
             .push(text_entry(ICalendarProperty::Description, description));
     }
+    if let Some(invite) = invite {
+        event
+            .entries
+            .push(mailto(ICalendarProperty::Organizer, invite.organizer));
+        for guest in invite.guests {
+            event.entries.push(guest_entry(
+                guest,
+                ICalendarParticipationStatus::NeedsAction,
+            ));
+        }
+    }
     let mut ical = ICalendar {
         components: vec![root, event],
     };
@@ -297,6 +358,7 @@ pub(crate) fn update_event_text(
     draft: &EventDraft,
     scope: &UpdateScope,
     now: DateTime<Utc>,
+    guests: Option<&GuestChange<'_>>,
 ) -> Result<String, CoreError> {
     let mut ical = parse(text).ok_or_else(|| CoreError::Protocol(String::new()))?;
     let master = ical
@@ -318,12 +380,31 @@ pub(crate) fn update_event_text(
     let times = update_times(component, draft)?;
     let before = moments(component);
     apply(component, draft, times.as_ref());
+    match guests {
+        Some(change) if target == master => set_guests(component, change)?,
+        Some(_) => return Err(invalid("guests belong to the whole series")),
+        None => {}
+    }
     mark_changed(component, &before, now);
+    if let (Some(change), UpdateScope::Series) = (guests, scope) {
+        // Moved or edited occurrences carry their own guest lines; the series
+        // list replaces those too, so nobody keeps getting mail for them.
+        for other in &mut ical.components {
+            let is_override = other.component_type == ICalendarComponentType::VEvent
+                && other.has_property(&ICalendarProperty::RecurrenceId);
+            if is_override {
+                let before = moments(other);
+                set_guests(other, change)?;
+                mark_changed(other, &before, now);
+            }
+        }
+    }
     ical.add_missing_timezones();
     Ok(ical.to_string())
 }
 
-/// The properties that place a component in time.
+/// The properties whose change makes attendees' clients see a new version: the
+/// ones that place a component in time, and who organizes and attends it.
 fn moments(component: &ICalendarComponent) -> Vec<ICalendarEntry> {
     component
         .entries
@@ -335,14 +416,56 @@ fn moments(component: &ICalendarComponent) -> Vec<ICalendarEntry> {
                     | ICalendarProperty::Dtend
                     | ICalendarProperty::Duration
                     | ICalendarProperty::Due
+                    | ICalendarProperty::Organizer
+                    | ICalendarProperty::Attendee
             )
         })
         .cloned()
         .collect()
 }
 
-/// Stamps `component` as changed at `now`. A changed time also raises
-/// `SEQUENCE`, which is how attendees' clients order updates (RFC 5545 3.8.7.4).
+/// Makes the guests of `component` exactly `change.guests`. Retained guests keep
+/// their entry, and so their reply; the account's own `ATTENDEE` line stays.
+fn set_guests(
+    component: &mut ICalendarComponent,
+    change: &GuestChange<'_>,
+) -> Result<(), CoreError> {
+    let own = |address: &str| change.own.iter().any(|mine| mine == address);
+    let lowered = |entry: &ICalendarEntry| plain_address(entry).map(|a| a.to_ascii_lowercase());
+    match component.property(&ICalendarProperty::Organizer) {
+        Some(organizer) => {
+            if !lowered(organizer).is_some_and(|address| own(&address)) {
+                return Err(invalid(
+                    "someone else organizes this event, so only they can change its guests",
+                ));
+            }
+        }
+        None if !change.guests.is_empty() => component
+            .entries
+            .push(mailto(ICalendarProperty::Organizer, change.organizer)),
+        None => {}
+    }
+    component.entries.retain(|entry| {
+        entry.name != ICalendarProperty::Attendee
+            || lowered(entry)
+                .is_some_and(|address| own(&address) || change.guests.contains(&address))
+    });
+    for guest in change.guests {
+        let present = component
+            .properties(&ICalendarProperty::Attendee)
+            .any(|entry| lowered(entry).as_ref() == Some(guest));
+        if !present {
+            component.entries.push(guest_entry(
+                guest,
+                ICalendarParticipationStatus::NeedsAction,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Stamps `component` as changed at `now`. A changed time or guest list also
+/// raises `SEQUENCE`, which is how attendees' clients order updates (RFC 5545 3.8.7.4).
 fn mark_changed(component: &mut ICalendarComponent, before: &[ICalendarEntry], now: DateTime<Utc>) {
     component
         .entries
@@ -746,6 +869,7 @@ mod tests {
             start: "2026-11-16T11:00:00Z".to_owned(),
             end: "2026-11-16T12:00:00Z".to_owned(),
             time_zone: None,
+            attendees: None,
         }
     }
 
@@ -767,7 +891,7 @@ mod tests {
                  END:VEVENT\r\nEND:VCALENDAR\r\n"
             )
             .expect("write to string");
-            let updated = update_event_text(&text, &draft("After"), &UpdateScope::Series, chrono::Utc::now())
+            let updated = update_event_text(&text, &draft("After"), &UpdateScope::Series, chrono::Utc::now(), None)
                 .expect("update applies");
             let reparsed = parse(&updated).expect("the result is still an iCalendar object");
             let flat = reparsed.to_string();

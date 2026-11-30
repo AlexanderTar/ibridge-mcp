@@ -32,6 +32,7 @@ fn draft(summary: &str, start: &str, end: &str) -> EventDraft {
         start: start.to_owned(),
         end: end.to_owned(),
         time_zone: None,
+        attendees: None,
     }
 }
 

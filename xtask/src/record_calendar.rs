@@ -161,6 +161,7 @@ async fn record(
                 start: "2026-12-01T10:00:00Z".to_owned(),
                 end: "2026-12-01T11:00:00Z".to_owned(),
                 time_zone: None,
+                attendees: None,
             },
         )
         .await

@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ibridge_calendar::CalDavProvider;
+use ibridge_calendar::{CalDavProvider, GuestLimits, GuestWindow};
 use ibridge_contacts::CardDavProvider;
 use ibridge_core::{
     AppleId, Attachment, CoreError, Draft, FlagChange, MailSearch, Mailbox, MessageId,
@@ -70,6 +70,24 @@ impl SendWindows {
     }
 }
 
+/// One hourly guest-adding window per account, kept for the same reason as [`SendWindows`].
+#[derive(Debug, Default)]
+struct GuestWindows(Mutex<HashMap<AppleId, Arc<GuestWindow>>>);
+
+impl GuestWindows {
+    fn for_account(&self, apple_id: &AppleId) -> Arc<GuestWindow> {
+        let mut windows = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if windows.len() >= SWEEP_AT {
+            windows.retain(|_, window| !window.is_idle());
+        }
+        Arc::clone(
+            windows
+                .entry(apple_id.clone())
+                .or_insert_with(|| Arc::new(GuestWindow::new(GuestLimits::default()))),
+        )
+    }
+}
+
 /// Builds each account's providers from per-call credentials.
 #[derive(Debug)]
 pub struct IcloudBackend<C: Connect + Clone> {
@@ -78,6 +96,7 @@ pub struct IcloudBackend<C: Connect + Clone> {
     dav: DavTarget,
     smtp: SmtpTarget,
     sends: SendWindows,
+    guests: GuestWindows,
 }
 
 impl IcloudBackend<IcloudConnect> {
@@ -94,6 +113,7 @@ impl IcloudBackend<IcloudConnect> {
             dav: DavTarget::Icloud,
             smtp: SmtpTarget::Icloud,
             sends: SendWindows::default(),
+            guests: GuestWindows::default(),
         })
     }
 }
@@ -121,6 +141,7 @@ impl<C: Connect + Clone> IcloudBackend<C> {
             },
             smtp: SmtpTarget::Loopback(smtp_host.to_owned(), smtp_port),
             sends: SendWindows::default(),
+            guests: GuestWindows::default(),
         })
     }
 
@@ -176,7 +197,10 @@ impl<C: Connect + Clone + 'static> Backend for IcloudBackend<C> {
         );
         Providers {
             mail: Arc::new(SessionMail(mail)),
-            calendar: Arc::new(CalDavProvider::new(self.caldav_client(apple_id))),
+            calendar: Arc::new(CalDavProvider::with_window(
+                self.caldav_client(apple_id),
+                self.guests.for_account(apple_id),
+            )),
             contacts: Arc::new(CardDavProvider::new(self.carddav_client(apple_id))),
         }
     }
@@ -280,8 +304,8 @@ mod tests {
 
     use ibridge_auth::{Credentials, LoginLog, with_call_credentials};
     use ibridge_core::{
-        AppleId, CalendarProvider, ContactQuery, ContactsProvider, CoreError, Draft,
-        RemindersProvider,
+        AppleId, CalendarProvider, ContactQuery, ContactsProvider, CoreError, Draft, EventDraft,
+        RemindersProvider, ResourcePath,
     };
     use ibridge_mail::Connect;
     use ibridge_server::MailApi;
@@ -569,6 +593,72 @@ mod tests {
             .backend
             .open(&AppleId::try_from("bob@icloud.com").expect("apple id"));
         send_many(&bob_providers, &bob_calls, 1).await;
+    }
+
+    type OpenProviders = crate::provider::Providers<
+        super::SessionMail<FakeConnect>,
+        ibridge_calendar::CalDavProvider,
+        ibridge_contacts::CardDavProvider,
+    >;
+
+    /// Creates `count` events with one guest each as `credentials`, one call each.
+    async fn invite_many(
+        providers: &OpenProviders,
+        credentials: &Arc<Credentials>,
+        count: usize,
+    ) -> Result<(), CoreError> {
+        for n in 0..count {
+            let draft = EventDraft {
+                summary: "Picnic".to_owned(),
+                description: None,
+                start: "2026-12-10T15:00:00Z".to_owned(),
+                end: "2026-12-10T16:00:00Z".to_owned(),
+                time_zone: None,
+                attendees: Some(vec![format!("guest{n}@example.com")]),
+            };
+            let calendar = ResourcePath::try_from("home/").expect("collection path");
+            as_call(Arc::clone(credentials), async {
+                providers.calendar.create_event(&calendar, &draft).await
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn guest_cap_is_shared_by_every_entry_of_one_account() {
+        let rig = rig().await;
+        let credentials = credentials_for("ada@icloud.com");
+        let first = rig.backend.open(&ada());
+        let second = rig.backend.open(&ada());
+        invite_many(&first, &credentials, 10)
+            .await
+            .expect("within the cap");
+        invite_many(&second, &credentials, 10)
+            .await
+            .expect("within the cap");
+        let refused = invite_many(&first, &credentials, 1).await;
+        assert!(
+            matches!(refused, Err(CoreError::RateLimited { .. })),
+            "ten invitations through each entry use the one hourly cap, got {refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn guest_cap_is_per_account() {
+        let rig = rig().await;
+        let ada_calls = credentials_for("ada@icloud.com");
+        let bob_calls = credentials_for("bob@icloud.com");
+        let ada_providers = rig.backend.open(&ada());
+        invite_many(&ada_providers, &ada_calls, 20)
+            .await
+            .expect("within the cap");
+        let bob_providers = rig
+            .backend
+            .open(&AppleId::try_from("bob@icloud.com").expect("apple id"));
+        invite_many(&bob_providers, &bob_calls, 1)
+            .await
+            .expect("another account has its own cap");
     }
 
     #[tokio::test]

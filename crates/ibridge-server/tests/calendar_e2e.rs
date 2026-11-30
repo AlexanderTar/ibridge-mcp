@@ -97,7 +97,14 @@ struct Fake {
     reminders: Mutex<Vec<Reminder>>,
     /// Every draft an event update received, with its scope.
     updates: Mutex<Vec<(EventDraft, UpdateScope)>>,
+    /// Every draft an event create received.
+    creates: Mutex<Vec<EventDraft>>,
 }
+
+/// A guest address the fake refuses the way the provider refuses a bad one.
+const BAD_GUEST: &str = "not an address";
+/// A guest address the fake refuses the way the provider refuses a write past its hourly cap.
+const CAPPED_GUEST: &str = "capped@example.com";
 
 impl Fake {
     fn seeded() -> Self {
@@ -185,6 +192,16 @@ impl CalendarProvider for Fake {
         calendar: &ResourcePath,
         draft: &EventDraft,
     ) -> Result<ResourcePath, CoreError> {
+        locked(&self.creates).push(draft.clone());
+        let guests = draft.attendees.clone().unwrap_or_default();
+        if guests.iter().any(|guest| guest == BAD_GUEST) {
+            return Err(CoreError::InvalidInput(
+                "each guest must be one plain email address".to_owned(),
+            ));
+        }
+        if guests.iter().any(|guest| guest == CAPPED_GUEST) {
+            return Err(CoreError::RateLimited { retry_after: None });
+        }
         let mut events = locked(&self.events);
         let created = path(&format!("{}new-{}.ics", calendar.as_str(), events.len()));
         events.push(Event {
@@ -199,7 +216,7 @@ impl CalendarProvider for Fake {
             all_day: false,
             recurring: false,
             recurrence_id: None,
-            attendees: Vec::new(),
+            attendees: guests,
             alarms: Vec::new(),
         });
         Ok(created)
@@ -742,6 +759,100 @@ async fn update_sends_only_the_fields_it_was_given() {
     assert_eq!(second.summary, "", "an unnamed summary is left alone");
     assert_eq!(second.description, None);
     assert_eq!(second.time_zone, None, "the provider picks the series zone");
+}
+
+#[tokio::test]
+async fn guests_given_to_create_and_update_reach_the_provider() {
+    let fake = Arc::new(Fake::seeded());
+    let client = connect(
+        IbridgeServer::read_write(account(), Arc::new(NoMail)).with_calendar(Arc::clone(&fake)),
+    )
+    .await;
+    structured(
+        &call(
+            &client,
+            "calendar_create_event",
+            serde_json::json!({
+                "calendar": ibridge_core::encode_resource(&path("work/")),
+                "summary": "Lunch",
+                "start": "2026-11-16T12:00:00Z",
+                "attendees": ["a@example.com", "b@example.com"],
+            }),
+        )
+        .await,
+    );
+    let id = ibridge_core::encode_resource(&path("work/seed.ics"));
+    for (etag, args) in [
+        (
+            "\"v1\"",
+            serde_json::json!({ "attendees": ["c@example.com"] }),
+        ),
+        ("\"v2\"", serde_json::json!({ "attendees": [] })),
+        ("\"v2\"", serde_json::json!({ "summary": "Renamed" })),
+    ] {
+        let mut arguments = args;
+        arguments["id"] = serde_json::json!(id);
+        arguments["etag"] = serde_json::json!(etag);
+        structured(&call(&client, "calendar_update_event", arguments).await);
+    }
+    assert_eq!(
+        locked(&fake.creates)[0].attendees,
+        Some(vec!["a@example.com".to_owned(), "b@example.com".to_owned()])
+    );
+    let updates = locked(&fake.updates);
+    assert_eq!(
+        updates[0].0.attendees,
+        Some(vec!["c@example.com".to_owned()])
+    );
+    assert_eq!(
+        updates[1].0.attendees,
+        Some(Vec::new()),
+        "an empty list removes every guest"
+    );
+    assert_eq!(
+        updates[2].0.attendees, None,
+        "no attendees leaves the guests alone"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_guest_list_is_invalid_params_and_a_capped_write_maps_as_a_send_cap_does() {
+    let client = connect(
+        IbridgeServer::read_write(account(), Arc::new(NoMail))
+            .with_calendar(Arc::new(Fake::seeded())),
+    )
+    .await;
+    let create = |guest: &'static str| {
+        let mut params = CallToolRequestParams::new("calendar_create_event");
+        params.arguments = serde_json::json!({
+            "calendar": ibridge_core::encode_resource(&path("work/")),
+            "summary": "Lunch",
+            "start": "2026-11-16T12:00:00Z",
+            "attendees": [guest],
+        })
+        .as_object()
+        .cloned();
+        params
+    };
+    let code_of = |error: rmcp::service::ServiceError| match error {
+        rmcp::service::ServiceError::McpError(data) => data.code,
+        other => panic!("expected an MCP error, got {other:?}"),
+    };
+    let bad = client
+        .call_tool(create(BAD_GUEST))
+        .await
+        .expect_err("a bad guest address is refused");
+    assert_eq!(code_of(bad), rmcp::model::ErrorCode::INVALID_PARAMS);
+    let capped = client
+        .call_tool(create(CAPPED_GUEST))
+        .await
+        .expect_err("a write past the hourly cap is refused");
+    let ibridge_server::MappedError::Rpc(send_cap) =
+        ibridge_server::map_core_error(&CoreError::RateLimited { retry_after: None })
+    else {
+        panic!("the send cap is an RPC error");
+    };
+    assert_eq!(code_of(capped), send_cap.code);
 }
 
 #[tokio::test]

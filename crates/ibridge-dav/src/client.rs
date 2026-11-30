@@ -15,7 +15,7 @@ use ibridge_auth::Credentials;
 use tracing::Instrument;
 use zeroize::Zeroizing;
 
-use crate::discovery::{self, CollectionHome};
+use crate::discovery::{self, CalendarAddresses, CollectionHome};
 use crate::error::DavError;
 use crate::redirect::{host_is_allowed, is_redirect, location_target, resolve_location};
 
@@ -295,6 +295,23 @@ impl DavClient {
     pub async fn calendar_home(&self) -> Result<CollectionHome, DavError> {
         self.credentials.with_credentials(|_| ())?;
         discovery::discover_caldav_from(
+            self,
+            &self.credentials,
+            &self.cache,
+            &self.caldav_base,
+            &self.caldav_path,
+        )
+        .await
+    }
+
+    /// The account's calendar-user addresses, from its principal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DavError`] when the principal cannot be read.
+    pub async fn calendar_addresses(&self) -> Result<CalendarAddresses, DavError> {
+        self.credentials.with_credentials(|_| ())?;
+        discovery::discover_calendar_addresses_from(
             self,
             &self.credentials,
             &self.cache,

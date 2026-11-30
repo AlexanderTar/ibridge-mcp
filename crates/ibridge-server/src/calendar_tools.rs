@@ -248,7 +248,7 @@ where
     /// not usable, and an MCP error when the event cannot be written.
     #[tool(
         title = "Create event",
-        description = "Creates an event. Times are ISO-8601 and the time zone is an IANA name. An end is always stored.",
+        description = "Creates an event. Times are ISO-8601 and the time zone is an IANA name. An end is always stored. With attendees, iCloud emails each guest an invitation from the account, so only add guests the user asked to invite. At most 50 guests an event and 20 writes that add guests an hour.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
         output_schema = rmcp::handler::server::tool::schema_for_output::<WriteOut>(),
     )]
@@ -264,6 +264,7 @@ where
             start: params.start,
             end: params.end.unwrap_or_default(),
             time_zone: params.time_zone,
+            attendees: params.attendees,
         };
         let _permit = self.permit().await?;
         let created = try_cal!(self.calendar.create_event(&calendar, &draft).await);
@@ -284,7 +285,7 @@ where
     /// usable, and a tool error when the event changed since it was read.
     #[tool(
         title = "Update event",
-        description = "Changes an event. Needs the etag from the last read; a changed event is refused. Applies to the whole series unless an occurrence is named.",
+        description = "Changes an event. Needs the etag from the last read; a changed event is refused. Applies to the whole series unless an occurrence is named. If the event has guests, iCloud emails them the change. Attendees replaces the guest list of the whole series: iCloud emails an invitation to each added guest and a cancellation to each removed one, so only change guests the user asked for. Only the organizer can change guests.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
         output_schema = rmcp::handler::server::tool::schema_for_output::<WriteOut>(),
     )]
@@ -323,6 +324,7 @@ where
             start: params.start.unwrap_or_default(),
             end: params.end.unwrap_or_default(),
             time_zone: params.time_zone,
+            attendees: params.attendees,
         };
         let fresh = try_cal!(
             self.calendar
@@ -346,7 +348,7 @@ where
     /// usable, and a tool error when the event changed since it was read.
     #[tool(
         title = "Delete event",
-        description = "Deletes an event. Needs the etag from the last read; a changed event is refused.",
+        description = "Deletes an event. Needs the etag from the last read; a changed event is refused. If the event has guests, iCloud emails them a cancellation.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
         output_schema = rmcp::handler::server::tool::schema_for_output::<DeleteOut>(),
     )]

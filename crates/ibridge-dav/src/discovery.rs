@@ -56,6 +56,18 @@ impl CollectionHome {
     }
 }
 
+/// The calendar-user addresses of an account, from its principal.
+///
+/// Only plain `mailto:` addresses are listed. iCloud also lists principal
+/// paths and `urn:uuid:` identifiers, which are not email addresses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CalendarAddresses {
+    /// The address the server marks `preferred="1"`, else the first address.
+    pub preferred: Option<String>,
+    /// Every address, in the server's order, without the `mailto:` prefix.
+    pub all: Vec<String>,
+}
+
 /// Homes already discovered for one account.
 ///
 /// A second lookup for the same account reuses the stored URL and does not
@@ -64,6 +76,9 @@ impl CollectionHome {
 pub(crate) struct ShardCache {
     caldav: Mutex<Option<CollectionHome>>,
     carddav: Mutex<Option<CollectionHome>>,
+    /// Origin and path of the `CalDAV` principal, kept by the home lookup.
+    principal: Mutex<Option<(Uri, String)>>,
+    addresses: Mutex<Option<CalendarAddresses>>,
 }
 
 impl ShardCache {
@@ -129,11 +144,87 @@ pub(crate) async fn discover_caldav_from(
         &CALENDAR_HOME_SET,
     )
     .await?;
+    store(&cache.principal, &(home_base, principal_path));
     let home = CollectionHome {
         url: absolute_url(&home_href, &home_landed)?,
     };
     store(&cache.caldav, &home);
     Ok(home)
+}
+
+/// Reads the account's calendar-user addresses from its principal.
+///
+/// # Errors
+///
+/// Returns [`DavError`] when the principal or its address set cannot be read.
+pub(crate) async fn discover_calendar_addresses_from(
+    transport: &impl Transport,
+    credentials: &impl CredentialSource,
+    cache: &ShardCache,
+    base: &Uri,
+    path: &str,
+) -> Result<CalendarAddresses, DavError> {
+    if let Some(found) = load(&cache.addresses) {
+        return Ok(found);
+    }
+    discover_caldav_from(transport, credentials, cache, base, path).await?;
+    let (origin, principal_path) = load(&cache.principal).ok_or(DavError::Protocol)?;
+    let uri = format!(
+        "{}{principal_path}",
+        origin.to_string().trim_end_matches('/')
+    );
+    let request = http::Request::builder()
+        .method("PROPFIND")
+        .uri(uri)
+        .header("Depth", "0")
+        .header("Content-Type", "application/xml; charset=utf-8")
+        .body(ADDRESS_SET_BODY.to_owned())
+        .map_err(|_| DavError::Protocol)?;
+    let exchange = execute(transport, credentials, request).await?;
+    if !exchange.status.is_success() {
+        return Err(status_error(exchange.status));
+    }
+    let found = parse_address_set(&exchange.body)?;
+    store(&cache.addresses, &found);
+    Ok(found)
+}
+
+const ADDRESS_SET_BODY: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+    <D:propfind xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop>\
+    <C:calendar-user-address-set/></D:prop></D:propfind>";
+
+/// Reads `calendar-user-address-set` from a multistatus body. Only `mailto:`
+/// hrefs count; addresses are lowercased.
+fn parse_address_set(body: &[u8]) -> Result<CalendarAddresses, DavError> {
+    let text = std::str::from_utf8(body).map_err(|_| DavError::Protocol)?;
+    let doc = roxmltree::Document::parse(text).map_err(|_| DavError::Protocol)?;
+    let mut found = CalendarAddresses::default();
+    let mut marked = None;
+    for set in doc.descendants().filter(|node| {
+        node.is_element()
+            && node.tag_name().name() == "calendar-user-address-set"
+            && node.tag_name().namespace() == Some("urn:ietf:params:xml:ns:caldav")
+    }) {
+        for href in set
+            .children()
+            .filter(|node| node.is_element() && node.tag_name().name() == "href")
+        {
+            let text = href.text().unwrap_or_default().trim();
+            let Some(prefix) = text.get(..7).filter(|p| p.eq_ignore_ascii_case("mailto:")) else {
+                continue;
+            };
+            let address = text[prefix.len()..].trim().to_ascii_lowercase();
+            if address.is_empty() {
+                continue;
+            }
+            if marked.is_none() && href.attribute("preferred") == Some("1") {
+                marked = Some(address.clone());
+            }
+            found.all.push(address);
+        }
+    }
+    found.preferred = marked.or_else(|| found.all.first().cloned());
+    Ok(found)
 }
 
 /// Finds the address-book home, starting at `/.well-known/carddav`.
@@ -266,16 +357,16 @@ fn absolute_url(href: &Uri, base: &Uri) -> Result<String, DavError> {
     Ok(parsed.to_string())
 }
 
-fn load(slot: &Mutex<Option<CollectionHome>>) -> Option<CollectionHome> {
+fn load<T: Clone>(slot: &Mutex<Option<T>>) -> Option<T> {
     slot.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
 }
 
-fn store(slot: &Mutex<Option<CollectionHome>>, home: &CollectionHome) {
+fn store<T: Clone>(slot: &Mutex<Option<T>>, value: &T) {
     *slot
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(home.clone());
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(value.clone());
 }
 
 /// Sign-in check that speaks `CalDAV` and `CardDAV` only.
@@ -363,6 +454,17 @@ mod tests {
     const BOB_PRINCIPAL: &str = "/999/principal/";
     const BOB_CALENDAR_HOME: &str = "https://p22-caldav.icloud.com/999/calendars/";
 
+    /// iCloud lists the account's addresses with the preferred one marked, ahead
+    /// of principal paths and a `urn:uuid` identifier. The preferred address is
+    /// not the Apple ID.
+    const ICLOUD_ADDRESS_SET: &str = r#"<C:calendar-user-address-set>
+        <href>/184573921/principal/</href>
+        <href preferred="1">mailto:Owner.Mail@gmail.example</href>
+        <href>mailto:ada@icloud.com</href>
+        <href>mailto:ada@me.com</href>
+        <href>urn:uuid:7A6B2C1D-0000-4000-8000-000000000001</href>
+        </C:calendar-user-address-set>"#;
+
     fn basic_for(apple_id: &str) -> String {
         let token = base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
@@ -442,6 +544,9 @@ mod tests {
                 return multistatus(&format!(
                     "<C:calendar-home-set><href>{home}</href></C:calendar-home-set>"
                 ));
+            }
+            if body.contains("calendar-user-address-set") {
+                return multistatus(ICLOUD_ADDRESS_SET);
             }
             empty(404)
         })
@@ -668,6 +773,69 @@ mod tests {
             "a rate limit says nothing about the password, got {report:?}"
         );
         assert!(!report.any_service_ok());
+    }
+
+    #[tokio::test]
+    async fn calendar_addresses_prefer_the_marked_mailto_and_skip_non_mailto_hrefs() {
+        let script = caldav_server();
+        let client = crate::DavClient::from_script(script.clone(), credentials());
+        let addresses = client
+            .calendar_addresses()
+            .await
+            .expect("the principal lists calendar-user-address-set");
+        assert_eq!(
+            addresses.preferred.as_deref(),
+            Some("owner.mail@gmail.example"),
+            "the preferred=1 mailto wins over the Apple ID, lowercased"
+        );
+        assert_eq!(
+            addresses.all,
+            ["owner.mail@gmail.example", "ada@icloud.com", "ada@me.com"],
+            "principal paths and urn:uuid are not addresses"
+        );
+        let asked = script
+            .requests()
+            .into_iter()
+            .find(|logged| logged.body.contains("calendar-user-address-set"))
+            .expect("a calendar-user-address-set request");
+        assert_eq!(
+            asked.uri.path(),
+            ADA_PRINCIPAL,
+            "the address set is read from the principal"
+        );
+        let before = script.requests().len();
+        let again = client.calendar_addresses().await.expect("cached");
+        assert_eq!(again, addresses);
+        assert_eq!(
+            script.requests().len(),
+            before,
+            "a second lookup must not send a request"
+        );
+    }
+
+    #[tokio::test]
+    async fn calendar_addresses_fall_back_to_the_first_mailto_when_none_is_marked() {
+        let script = Script::new(|request| {
+            let body = request.body();
+            if body.contains("current-user-principal") {
+                return multistatus(&format!(
+                    "<current-user-principal><href>{ADA_PRINCIPAL}</href></current-user-principal>"
+                ));
+            }
+            if body.contains("calendar-home-set") {
+                return multistatus(&format!(
+                    "<C:calendar-home-set><href>{ADA_CALENDAR_HOME}</href></C:calendar-home-set>"
+                ));
+            }
+            multistatus(
+                "<C:calendar-user-address-set><href>urn:uuid:1</href>\
+                 <href>mailto:first@example.com</href><href>mailto:second@example.com</href>\
+                 </C:calendar-user-address-set>",
+            )
+        });
+        let client = crate::DavClient::from_script(script, credentials());
+        let addresses = client.calendar_addresses().await.expect("addresses");
+        assert_eq!(addresses.preferred.as_deref(), Some("first@example.com"));
     }
 
     #[tokio::test]

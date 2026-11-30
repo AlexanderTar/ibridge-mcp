@@ -53,7 +53,7 @@ windows-native-keyring-store = "1"
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = "1"
 # The store leaves secret-service without a crypto backend, which fails to compile.
-secret-service = { version = "5", features = ["crypto-rust"] }
+secret-service = { version = "6", features = ["crypto-rust"] }
 
 [dev-dependencies]
 ibridge-testkit.workspace = true

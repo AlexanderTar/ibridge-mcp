@@ -71,12 +71,12 @@ fn is_plain_address(text: &str) -> bool {
 mod tests {
     use calcard::icalendar::{
         ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarEntry,
-        ICalendarParameterName, ICalendarProperty,
+        ICalendarParameterName, ICalendarProperty, ICalendarValue,
     };
-    use ibridge_core::{CalendarProvider, CoreError, EventDraft, ResourcePath};
+    use ibridge_core::{CalendarProvider, CoreError, ETag, EventDraft, ResourcePath, UpdateScope};
     use ibridge_testkit::dav_mock::FakeCalDav;
 
-    use crate::test_support::setup;
+    use crate::test_support::{setup, vcalendar};
 
     fn work() -> ResourcePath {
         ResourcePath::try_from("work/").expect("collection path")
@@ -297,5 +297,289 @@ mod tests {
             event.attendees,
             ["organizer@example.com", "guest@example.com"]
         );
+    }
+
+    const OWN_ORGANIZER: &str = "ORGANIZER;CN=Me:mailto:organizer@example.com\n";
+
+    /// Stores an event with `lines` between its fixed head and its end, and
+    /// returns the path and etag.
+    fn put_event(fake: &FakeCalDav, lines: &str) -> (ResourcePath, ETag) {
+        let body = format!(
+            "BEGIN:VEVENT\nUID:inv-1\nDTSTAMP:20261101T000000Z\n\
+             DTSTART:20261210T150000Z\nDTEND:20261210T153000Z\nSUMMARY:Planning\n{lines}END:VEVENT"
+        );
+        let etag = fake.put("work", "inv.ics", &vcalendar(&body));
+        (
+            ResourcePath::try_from("work/inv.ics").expect("path"),
+            ETag::try_from(etag.as_str()).expect("etag"),
+        )
+    }
+
+    fn guests_only(guests: &[&str]) -> EventDraft {
+        EventDraft {
+            summary: String::new(),
+            description: None,
+            start: String::new(),
+            end: String::new(),
+            time_zone: None,
+            attendees: Some(guests.iter().map(|guest| (*guest).to_owned()).collect()),
+        }
+    }
+
+    fn sequence(component: &ICalendarComponent) -> i64 {
+        component
+            .property(&ICalendarProperty::Sequence)
+            .and_then(|entry| entry.values.first())
+            .and_then(ICalendarValue::as_integer)
+            .unwrap_or(0)
+    }
+
+    fn partstat_of(component: &ICalendarComponent, address: &str) -> Option<String> {
+        component
+            .properties(&ICalendarProperty::Attendee)
+            .find(|entry| entry.calendar_address() == Some(address))
+            .and_then(|entry| param(entry, &ICalendarParameterName::Partstat))
+    }
+
+    fn guest_addresses(component: &ICalendarComponent) -> Vec<String> {
+        component
+            .properties(&ICalendarProperty::Attendee)
+            .filter_map(|entry| entry.calendar_address().map(str::to_owned))
+            .collect()
+    }
+
+    const TWO_GUESTS: &str = "ORGANIZER;CN=Me:mailto:organizer@example.com\n\
+        ATTENDEE;RSVP=TRUE;PARTSTAT=ACCEPTED;ROLE=REQ-PARTICIPANT:mailto:a@example.com\n\
+        ATTENDEE;RSVP=TRUE;PARTSTAT=DECLINED;ROLE=REQ-PARTICIPANT:mailto:b@example.com\n";
+
+    #[tokio::test]
+    async fn update_replaces_the_guest_list_and_retained_guests_keep_their_reply() {
+        let (fake, provider) = setup().await;
+        let (path, etag) = put_event(&fake, TWO_GUESTS);
+        provider
+            .update_event(
+                &path,
+                &etag,
+                &guests_only(&["A@example.com", "c@example.com"]),
+                &UpdateScope::Series,
+            )
+            .await
+            .expect("replace the guests");
+        let stored = stored(&fake, &path);
+        let event = event(&stored);
+        assert_eq!(guest_addresses(event), ["a@example.com", "c@example.com"]);
+        assert_eq!(
+            partstat_of(event, "a@example.com").as_deref(),
+            Some("ACCEPTED")
+        );
+        assert_eq!(
+            partstat_of(event, "c@example.com").as_deref(),
+            Some("NEEDS-ACTION")
+        );
+        assert_eq!(sequence(event), 1, "a guest change raises SEQUENCE");
+    }
+
+    #[tokio::test]
+    async fn update_with_the_same_guests_changes_nothing_about_them_and_keeps_sequence() {
+        let (fake, provider) = setup().await;
+        let (path, etag) = put_event(&fake, TWO_GUESTS);
+        provider
+            .update_event(
+                &path,
+                &etag,
+                &guests_only(&["b@example.com", "a@example.com"]),
+                &UpdateScope::Series,
+            )
+            .await
+            .expect("same guests");
+        let stored = stored(&fake, &path);
+        let event = event(&stored);
+        assert_eq!(sequence(event), 0);
+        assert_eq!(
+            partstat_of(event, "b@example.com").as_deref(),
+            Some("DECLINED")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_guest_list_removes_every_guest() {
+        let (fake, provider) = setup().await;
+        let (path, etag) = put_event(&fake, TWO_GUESTS);
+        provider
+            .update_event(&path, &etag, &guests_only(&[]), &UpdateScope::Series)
+            .await
+            .expect("remove the guests");
+        let stored = stored(&fake, &path);
+        let event = event(&stored);
+        assert_eq!(guest_addresses(event), Vec::<String>::new());
+        assert_eq!(sequence(event), 1);
+    }
+
+    #[tokio::test]
+    async fn a_guestless_event_gains_an_organizer_with_its_first_guests() {
+        let (fake, provider) = setup().await;
+        let (path, etag) = put_event(&fake, "");
+        provider
+            .update_event(
+                &path,
+                &etag,
+                &guests_only(&["a@example.com"]),
+                &UpdateScope::Series,
+            )
+            .await
+            .expect("add a guest");
+        let stored = stored(&fake, &path);
+        let event = event(&stored);
+        assert_eq!(
+            event
+                .property(&ICalendarProperty::Organizer)
+                .and_then(ICalendarEntry::calendar_address),
+            Some("organizer@example.com")
+        );
+        assert_eq!(guest_addresses(event), ["a@example.com"]);
+        assert_eq!(sequence(event), 1);
+    }
+
+    #[tokio::test]
+    async fn guest_changes_are_refused_on_an_event_someone_else_organizes() {
+        let others = [
+            (
+                "a mailto organizer",
+                "ORGANIZER:mailto:boss@other.example\n",
+            ),
+            (
+                "an iCloud organizer",
+                "ORGANIZER;CN=Boss;EMAIL=boss@other.example:/aTOKEN/principal/\n",
+            ),
+        ];
+        for (name, organizer) in others {
+            let (fake, provider) = setup().await;
+            let (path, etag) = put_event(&fake, organizer);
+            let before = fake.body("work", "inv.ics");
+            let error = provider
+                .update_event(
+                    &path,
+                    &etag,
+                    &guests_only(&["a@example.com"]),
+                    &UpdateScope::Series,
+                )
+                .await
+                .expect_err(name);
+            assert!(
+                matches!(error, CoreError::InvalidInput(_)),
+                "{name}: expected InvalidInput, got {error:?}"
+            );
+            assert_eq!(puts(&fake), 0, "{name}: no write reached the server");
+            assert_eq!(fake.body("work", "inv.ics"), before, "{name}: unchanged");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_icloud_principal_organizer_that_is_the_account_may_change_guests() {
+        let (fake, provider) = setup().await;
+        let (path, etag) = put_event(
+            &fake,
+            "ORGANIZER;CN=Me;EMAIL=organizer@example.com:/aTOKEN/principal/\n",
+        );
+        provider
+            .update_event(
+                &path,
+                &etag,
+                &guests_only(&["a@example.com"]),
+                &UpdateScope::Series,
+            )
+            .await
+            .expect("the organizer is the account");
+        let stored = stored(&fake, &path);
+        assert_eq!(guest_addresses(event(&stored)), ["a@example.com"]);
+    }
+
+    #[tokio::test]
+    async fn guests_with_an_occurrence_scope_are_invalid_before_any_request() {
+        let (fake, provider) = setup().await;
+        let (path, etag) = put_event(&fake, "RRULE:FREQ=DAILY;COUNT=3\n");
+        let before = fake.requests().len();
+        let error = provider
+            .update_event(
+                &path,
+                &etag,
+                &guests_only(&["a@example.com"]),
+                &UpdateScope::Occurrence {
+                    recurrence_id: "2026-12-11T15:00:00Z".to_owned(),
+                },
+            )
+            .await
+            .expect_err("guests belong to the whole series");
+        assert!(matches!(error, CoreError::InvalidInput(_)), "got {error:?}");
+        assert_eq!(fake.requests().len(), before);
+    }
+
+    #[tokio::test]
+    async fn an_update_without_attendees_leaves_the_guests_untouched() {
+        let (fake, provider) = setup().await;
+        let (path, etag) = put_event(&fake, TWO_GUESTS);
+        let before = stored(&fake, &path);
+        let rename = EventDraft {
+            summary: "Renamed".to_owned(),
+            attendees: None,
+            ..guests_only(&[])
+        };
+        provider
+            .update_event(&path, &etag, &rename, &UpdateScope::Series)
+            .await
+            .expect("rename");
+        let after = stored(&fake, &path);
+        let keep = |ical: &ICalendar| -> Vec<ICalendarEntry> {
+            event(ical)
+                .entries
+                .iter()
+                .filter(|entry| {
+                    matches!(
+                        entry.name,
+                        ICalendarProperty::Attendee | ICalendarProperty::Organizer
+                    )
+                })
+                .cloned()
+                .collect()
+        };
+        assert_eq!(keep(&after), keep(&before));
+        assert_eq!(sequence(event(&after)), 0);
+    }
+
+    #[tokio::test]
+    async fn the_twenty_first_guest_adding_update_fails_before_any_request() {
+        let (fake, provider) = setup().await;
+        let (path, mut etag) = put_event(&fake, OWN_ORGANIZER);
+        for n in 0..20 {
+            let fresh = provider
+                .update_event(
+                    &path,
+                    &etag,
+                    &guests_only(&[&format!("guest{n}@example.com")]),
+                    &UpdateScope::Series,
+                )
+                .await
+                .expect("within the cap");
+            etag = fresh;
+        }
+        let before = fake.requests().len();
+        let error = provider
+            .update_event(
+                &path,
+                &etag,
+                &guests_only(&["late@example.com"]),
+                &UpdateScope::Series,
+            )
+            .await
+            .expect_err("over the cap");
+        assert!(
+            matches!(error, CoreError::RateLimited { .. }),
+            "got {error:?}"
+        );
+        assert_eq!(fake.requests().len(), before);
+        provider
+            .update_event(&path, &etag, &guests_only(&[]), &UpdateScope::Series)
+            .await
+            .expect("removing every guest is not guest-adding");
     }
 }

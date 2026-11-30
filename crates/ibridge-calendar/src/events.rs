@@ -80,7 +80,7 @@ impl CalendarProvider for CalDavProvider {
             .map(|list| self.guests.admit(list.len()))
             .transpose()?;
         let organizer = match &guests {
-            Some(list) => Some(self.organizer_for(list).await?),
+            Some(list) => Some(self.account_for(list).await?.0),
             None => None,
         };
         let home = self.home().await?;
@@ -119,16 +119,49 @@ impl CalendarProvider for CalDavProvider {
         draft: &EventDraft,
         scope: &UpdateScope,
     ) -> Result<ETag, CoreError> {
+        // Everything that can refuse a guest list runs before the first request.
+        let guests = draft
+            .attendees
+            .as_deref()
+            .map(guests::validate)
+            .transpose()?;
+        if guests.is_some() && matches!(scope, UpdateScope::Occurrence { .. }) {
+            return Err(CoreError::InvalidInput(
+                "guests belong to the whole series; leave the occurrence out to change them"
+                    .to_owned(),
+            ));
+        }
+        let reservation = match &guests {
+            Some(list) if !list.is_empty() => Some(self.guests.admit(list.len())?),
+            _ => None,
+        };
         let current = self.fetch(path).await?;
         if &current.etag != etag {
             return Err(CoreError::Conflict);
         }
-        let text = ical::update_event_text(&current.text, draft, scope, Utc::now())?;
+        let account = match &guests {
+            Some(list) => Some(self.account_for(list).await?),
+            None => None,
+        };
+        let change = guests
+            .as_deref()
+            .zip(account.as_ref())
+            .map(|(guests, (organizer, own))| ical::GuestChange {
+                organizer,
+                own,
+                guests,
+            });
+        let text =
+            ical::update_event_text(&current.text, draft, scope, Utc::now(), change.as_ref())?;
         let home = self.home().await?;
-        Ok(self
+        let fresh = self
             .client
             .put_if_match(&home.url_of(path.as_str()), &text, ICS_TYPE, etag)
-            .await?)
+            .await?;
+        if let Some(reservation) = reservation {
+            reservation.commit();
+        }
+        Ok(fresh)
     }
 
     async fn delete_event(&self, path: &ResourcePath, etag: &ETag) -> Result<(), CoreError> {
@@ -175,14 +208,15 @@ pub(crate) fn new_uid() -> Result<String, CoreError> {
 }
 
 impl CalDavProvider {
-    /// The address invitations come from. Refuses a guest list that holds one of
-    /// the account's own addresses.
-    async fn organizer_for(&self, guests: &[String]) -> Result<String, CoreError> {
+    /// The address invitations come from, and every address of the account.
+    /// Refuses a guest list that holds one of the account's own addresses.
+    async fn account_for(&self, guests: &[String]) -> Result<(String, Vec<String>), CoreError> {
         let addresses = self.client.calendar_addresses().await?;
         guests::reject_own(guests, &addresses.all)?;
-        addresses.preferred.ok_or(CoreError::Unsupported(
+        let organizer = addresses.preferred.ok_or(CoreError::Unsupported(
             "invitations: iCloud lists no calendar address for this account",
-        ))
+        ))?;
+        Ok((organizer, addresses.all))
     }
 
     /// Reads one resource with its `ETag`.

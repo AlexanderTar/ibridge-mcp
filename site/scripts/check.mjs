@@ -91,8 +91,9 @@ const REQUIRED_COPY = [
   "Privacy", "Terms", "Account",
   "iBridge is an unofficial service. It is not affiliated with or endorsed by Apple. iCloud is a trademark of Apple Inc.",
 ];
+// ChatGPT, read-only mode and the security model are no longer banned: the GEO plan (I2) puts them on the homepage.
 const BANNED = [
-  /reminders?/i, /chatgpt/i, /\btax\b/i, /security/i, /read-only/i, /full access/i, /\bhosted\b/i,
+  /reminders?/i, /\btax\b/i, /full access/i, /\bhosted\b/i,
   /main apple id password/i, /change or delete/i,
 ];
 

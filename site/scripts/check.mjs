@@ -336,6 +336,11 @@ function checkCrawlFiles() {
   const llmsPrices = Object.fromEntries([...llms.matchAll(/US\$(\d+\.\d{2})\/(month|year)/g)].map((m) => [m[2], m[1]]));
   const pagePrices = Object.fromEntries([...visibleText(read(join(PUBLIC, "index.html"))).matchAll(/US\$(\d+\.\d{2})\/(month|year)/g)].map((m) => [m[2], m[1]]));
   assert(llmsPrices.month === pagePrices.month && llmsPrices.year === pagePrices.year, `llms.txt prices ${JSON.stringify(llmsPrices)} must equal the visible prices ${JSON.stringify(pagePrices)}`);
+  // llms.txt says running it yourself is free: the homepage must show a Free self-host card, or the claim is stale.
+  const homeText = visibleText(read(join(PUBLIC, "index.html")));
+  const freeCard = (read(join(PUBLIC, "index.html")).match(/<div class="price-card" id="free">[\s\S]*?<\/div>/) || [""])[0];
+  assert(/running it yourself is free/i.test(llms), "llms.txt: must say running it yourself is free");
+  assert(/\sFree\s/.test(` ${visibleText(freeCard)} `) && /Running it yourself is free/.test(homeText), "llms.txt says running it yourself is free, but the homepage shows no Free card for it");
   assertUrlsKnown("llms.txt", llms);
 
   // The "Listed on" row: the footer of the homepage, three links to other sites.

@@ -6,7 +6,7 @@ use async_imap::imap_proto::{MailboxDatum, Response};
 use async_imap::types::NameAttribute;
 use ibridge_core::{CoreError, Mailbox, MailboxPath, MailboxRole};
 
-use super::pool::{Connect, ImapPool, map_command, run_checked};
+use super::pool::{Connect, ImapPool, map_command};
 
 /// One mailbox, including whether its role came from a SPECIAL-USE attribute.
 pub(crate) struct ListedMailbox {
@@ -47,11 +47,8 @@ impl<C: Connect> ImapPool<C> {
 async fn list_with<C: Connect>(
     lease: &mut super::pool::Lease<'_, C>,
 ) -> Result<Vec<ListedMailbox>, CoreError> {
-    let Some(session) = lease.session_mut() else {
-        return Err(CoreError::Network);
-    };
     let mut found = Vec::new();
-    let reply = run_checked(session, "LIST \"\" *", |response| {
+    let reply = lease.run("LIST \"\" *", |response| {
         let Response::MailboxData(MailboxDatum::List(data)) = response else {
             return;
         };
@@ -68,6 +65,9 @@ async fn list_with<C: Connect>(
     if reply.unparsed {
         return Err(CoreError::Protocol("imap command failed".to_owned()));
     }
+    let Some(session) = lease.session_mut() else {
+        return Err(CoreError::Network);
+    };
     let mut mailboxes = Vec::with_capacity(found.len());
     for (path, role, special_use) in found {
         let status = session.status(path.as_str(), "(MESSAGES UNSEEN)").await;

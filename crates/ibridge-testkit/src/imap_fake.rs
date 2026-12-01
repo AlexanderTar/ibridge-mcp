@@ -47,6 +47,9 @@ pub struct FakeScript {
     /// The first inbox `FETCH` on any connection is not valid IMAP. Later ones, and every
     /// connection opened afterwards, answer normally.
     pub corrupt_fetch_once: bool,
+    /// The first `LIST` on any connection starts with a line that is not valid IMAP. Later
+    /// ones, and every connection opened afterwards, answer normally.
+    pub corrupt_list_once: bool,
     /// Search results include a hit whose `FETCH` has no `INTERNALDATE`.
     pub missing_date: bool,
     /// The lower inbox UID on 3 Nov has a later clock time.
@@ -92,6 +95,8 @@ struct Observed {
     flags_on_four: BTreeSet<String>,
     /// The once-only corrupt `FETCH` has been sent.
     fetch_corrupted: bool,
+    /// The once-only corrupt `LIST` has been sent.
+    list_corrupted: bool,
 }
 
 /// One message a client appended.
@@ -134,6 +139,7 @@ impl FakeImap {
                 inbox_deleted: vec![99],
                 flags_on_four: BTreeSet::new(),
                 fetch_corrupted: false,
+                list_corrupted: false,
             })),
         }
     }
@@ -313,6 +319,7 @@ fn command_reply(
     let appended_uid = stored.as_ref().map(|(uid, _)| *uid);
     let fail_append = script.fail_append && matches!(command.body, CommandBody::Append { .. });
     let corrupt_now;
+    let corrupt_list_now;
     {
         let mut observed = observed.lock().expect("observed lock");
         corrupt_now = script.corrupt_fetch_once
@@ -320,6 +327,10 @@ fn command_reply(
             && selected == "INBOX"
             && matches!(command.body, CommandBody::Fetch { .. });
         observed.fetch_corrupted |= corrupt_now;
+        corrupt_list_now = script.corrupt_list_once
+            && !observed.list_corrupted
+            && matches!(command.body, CommandBody::List { .. });
+        observed.list_corrupted |= corrupt_list_now;
         observed.commands.push(command.name());
         observed.lines.push(recorded_line(command, raw));
         if matches!(command.body, CommandBody::Login { .. }) {
@@ -345,10 +356,14 @@ fn command_reply(
     if fail_append {
         tagged(Status::no(Some(command.tag.clone()), None, "append failed").expect("no text"))
     } else {
-        appended_uid.map_or_else(
+        let mut reply = appended_uid.map_or_else(
             || encode_reply(command, script, selected),
             |uid| append_ok(&command.tag, script.uid_validity.unwrap_or(1), uid),
-        )
+        );
+        if corrupt_list_now {
+            reply.splice(0..0, b"* LIST !!!\r\n".iter().copied());
+        }
+        reply
     }
 }
 

@@ -615,6 +615,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn list_mailboxes_with_an_unparsed_list_reply_logs_in_again() {
+        let (fake, pool) = pool(FakeScript {
+            corrupt_list_once: true,
+            ..FakeScript::default()
+        });
+        let first = pool.list_mailboxes().await;
+        assert!(
+            matches!(first, Err(CoreError::Protocol(_))),
+            "the corrupt LIST fails the listing, got {first:?}"
+        );
+        let listed = pool
+            .list_mailboxes()
+            .await
+            .expect("listing after an unparsed LIST works");
+        assert!(!listed.is_empty(), "the list has mailboxes");
+        assert_eq!(fake.login_count(), 2, "the broken session is replaced");
+        assert!(
+            fresh_login_without_probe(&fake.commands()),
+            "the broken session is dropped, not probed, commands {:?}",
+            fake.commands()
+        );
+    }
+
+    #[tokio::test]
     async fn a_write_after_an_unparsed_reply_logs_in_again() {
         let (fake, pool) = pool(corrupt_once());
         pool.search(&inbox_query()).await.expect("first search");

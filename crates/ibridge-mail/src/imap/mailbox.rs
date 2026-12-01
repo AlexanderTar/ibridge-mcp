@@ -40,8 +40,7 @@ impl<C: Connect> ImapPool<C> {
     pub(crate) async fn listed(&self) -> Result<Vec<ListedMailbox>, CoreError> {
         let mut lease = self.checkout().await?;
         let listed = list_with(&mut lease).await;
-        lease.release();
-        listed
+        lease.settle(listed)
     }
 }
 

@@ -44,6 +44,9 @@ pub struct FakeScript {
     pub fail_status: bool,
     /// The first `FETCH` response is not valid IMAP.
     pub corrupt_fetch: bool,
+    /// The first inbox `FETCH` on any connection is not valid IMAP. Later ones, and every
+    /// connection opened afterwards, answer normally.
+    pub corrupt_fetch_once: bool,
     /// Search results include a hit whose `FETCH` has no `INTERNALDATE`.
     pub missing_date: bool,
     /// The lower inbox UID on 3 Nov has a later clock time.
@@ -87,6 +90,8 @@ struct Observed {
     inbox_deleted: Vec<u32>,
     /// Flags stored on inbox UID 4. A repeated `+FLAGS` does not insert twice.
     flags_on_four: BTreeSet<String>,
+    /// The once-only corrupt `FETCH` has been sent.
+    fetch_corrupted: bool,
 }
 
 /// One message a client appended.
@@ -128,6 +133,7 @@ impl FakeImap {
                 inbound: Vec::new(),
                 inbox_deleted: vec![99],
                 flags_on_four: BTreeSet::new(),
+                fetch_corrupted: false,
             })),
         }
     }
@@ -306,8 +312,14 @@ fn command_reply(
     let stored = appended_from(command, next_uid);
     let appended_uid = stored.as_ref().map(|(uid, _)| *uid);
     let fail_append = script.fail_append && matches!(command.body, CommandBody::Append { .. });
+    let corrupt_now;
     {
         let mut observed = observed.lock().expect("observed lock");
+        corrupt_now = script.corrupt_fetch_once
+            && !observed.fetch_corrupted
+            && selected == "INBOX"
+            && matches!(command.body, CommandBody::Fetch { .. });
+        observed.fetch_corrupted |= corrupt_now;
         observed.commands.push(command.name());
         observed.lines.push(recorded_line(command, raw));
         if matches!(command.body, CommandBody::Login { .. }) {
@@ -320,6 +332,16 @@ fn command_reply(
         }
         apply_mailbox(command, &mut observed);
     }
+    let once;
+    let script = if corrupt_now {
+        once = FakeScript {
+            corrupt_fetch: true,
+            ..script.clone()
+        };
+        &once
+    } else {
+        script
+    };
     if fail_append {
         tagged(Status::no(Some(command.tag.clone()), None, "append failed").expect("no text"))
     } else {

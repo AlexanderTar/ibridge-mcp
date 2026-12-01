@@ -47,6 +47,8 @@ pub struct Lease<'a, C: Connect> {
     pool: &'a ImapPool<C>,
     session: Option<IdleSession<C::Stream>>,
     permit: Option<OwnedSemaphorePermit>,
+    /// A reply ended the stream early, so the session must not go back to the pool.
+    broken: bool,
 }
 
 impl<C: Connect> fmt::Debug for Lease<'_, C> {
@@ -55,6 +57,7 @@ impl<C: Connect> fmt::Debug for Lease<'_, C> {
             .debug_struct("Lease")
             .field("session", &self.session.is_some())
             .field("permit", &self.permit.is_some())
+            .field("broken", &self.broken)
             .finish_non_exhaustive()
     }
 }
@@ -67,6 +70,32 @@ impl<C: Connect> Lease<'_, C> {
         };
         session.idle_at = tokio::time::Instant::now();
         self.pool.push_idle(session);
+    }
+
+    /// Ends a call and hands `outcome` through. The session goes back to the pool only
+    /// when its stream is still good. A reply the parser rejected or a network failure
+    /// leaves the stream ended (async-imap stops reading for good), so the lease is
+    /// dropped and the next call logs in again. A tagged `NO` or `BAD` (`Protocol`,
+    /// `RateLimited`) leaves the stream fine.
+    pub(super) fn settle<T>(self, outcome: Result<T, CoreError>) -> Result<T, CoreError> {
+        if !self.broken && !matches!(outcome, Err(CoreError::Network)) {
+            self.release();
+        }
+        outcome
+    }
+
+    /// Runs `command` like [`run_checked`] and remembers a reply the parser rejected.
+    pub(super) async fn run(
+        &mut self,
+        command: &str,
+        on_item: impl FnMut(&async_imap::imap_proto::Response<'_>),
+    ) -> Result<Checked, CoreError> {
+        let Some(session) = self.session.as_mut().map(|idle| &mut idle.session) else {
+            return Err(CoreError::Network);
+        };
+        let checked = run_checked(session, command, on_item).await?;
+        self.broken |= checked.unparsed;
+        Ok(checked)
     }
 
     pub(super) fn session_mut(&mut self) -> Option<&mut async_imap::Session<C::Stream>> {
@@ -192,6 +221,7 @@ impl<C: Connect> ImapPool<C> {
             pool: self,
             session: Some(session),
             permit: Some(permit),
+            broken: false,
         })
     }
 
@@ -367,7 +397,9 @@ fn throttled(error: &ImapError) -> bool {
 mod tests {
     use std::time::Duration;
 
-    use ibridge_core::{CoreError, MailSearch, MailboxPath, MessageId, Uid, UidValidity};
+    use ibridge_core::{
+        CoreError, FlagChange, MailSearch, MailboxPath, MessageId, Uid, UidValidity,
+    };
     use ibridge_testkit::imap_fake::FakeScript;
 
     use super::super::support::{PASSWORD, pool, replay_pool};
@@ -505,6 +537,136 @@ mod tests {
             flagged_only: false,
             limit: 25,
             cursor: None,
+        }
+    }
+
+    /// Whether the second `LOGIN` came before any `NOOP`: the broken session was never probed.
+    fn fresh_login_without_probe(commands: &[&str]) -> bool {
+        let second_login = commands
+            .iter()
+            .enumerate()
+            .filter(|(_, command)| **command == "LOGIN")
+            .nth(1)
+            .map(|(at, _)| at);
+        second_login.is_some_and(|at| !commands[..at].contains(&"NOOP"))
+    }
+
+    fn corrupt_once() -> FakeScript {
+        FakeScript {
+            corrupt_fetch_once: true,
+            ..FakeScript::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn search_after_an_unparsed_reply_logs_in_again() {
+        let (fake, pool) = pool(corrupt_once());
+        let first = pool.search(&inbox_query()).await.expect("first search");
+        assert!(first.warnings >= 1, "the corrupt FETCH is a warning");
+        let second = pool
+            .search(&inbox_query())
+            .await
+            .expect("a search after an unparsed reply works");
+        assert!(!second.messages.is_empty(), "the second search finds mail");
+        assert_eq!(fake.login_count(), 2, "the broken session is replaced");
+        assert!(
+            fresh_login_without_probe(&fake.commands()),
+            "the broken session is dropped, not probed, commands {:?}",
+            fake.commands()
+        );
+    }
+
+    #[tokio::test]
+    async fn get_message_after_an_unparsed_reply_logs_in_again() {
+        let (fake, pool) = pool(corrupt_once());
+        let first = pool.get_message(&message_id(4), 0).await;
+        assert!(
+            matches!(first, Err(CoreError::Protocol(_))),
+            "the corrupt FETCH fails the read, got {first:?}"
+        );
+        pool.get_message(&message_id(4), 0)
+            .await
+            .expect("a read after an unparsed reply works");
+        assert_eq!(fake.login_count(), 2, "the broken session is replaced");
+        assert!(
+            fresh_login_without_probe(&fake.commands()),
+            "the broken session is dropped, not probed, commands {:?}",
+            fake.commands()
+        );
+    }
+
+    #[tokio::test]
+    async fn list_mailboxes_after_an_unparsed_reply_logs_in_again() {
+        let (fake, pool) = pool(corrupt_once());
+        pool.search(&inbox_query()).await.expect("first search");
+        let listed = pool
+            .list_mailboxes()
+            .await
+            .expect("listing after an unparsed reply works");
+        assert!(!listed.is_empty(), "the list has mailboxes");
+        assert_eq!(fake.login_count(), 2, "the broken session is replaced");
+        assert!(
+            fresh_login_without_probe(&fake.commands()),
+            "the broken session is dropped, not probed, commands {:?}",
+            fake.commands()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_write_after_an_unparsed_reply_logs_in_again() {
+        let (fake, pool) = pool(corrupt_once());
+        pool.search(&inbox_query()).await.expect("first search");
+        pool.store_flags(
+            &message_id(4),
+            &FlagChange {
+                seen: Some(true),
+                flagged: None,
+            },
+        )
+        .await
+        .expect("a write after an unparsed reply works");
+        assert_eq!(fake.login_count(), 2, "the broken session is replaced");
+        assert!(
+            fresh_login_without_probe(&fake.commands()),
+            "the broken session is dropped, not probed, commands {:?}",
+            fake.commands()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_clean_refusal_keeps_the_session() {
+        let (fake, pool) = pool(FakeScript {
+            throttle_fetch: true,
+            ..FakeScript::default()
+        });
+        let throttled = pool.search(&inbox_query()).await;
+        assert!(
+            matches!(throttled, Err(CoreError::RateLimited { .. })),
+            "the throttled FETCH is rate limited, got {throttled:?}"
+        );
+        pool.list_mailboxes().await.expect("listing still works");
+        assert_eq!(
+            fake.login_count(),
+            1,
+            "a tagged NO leaves the session usable"
+        );
+    }
+
+    #[tokio::test]
+    async fn settle_discards_the_session_only_after_a_network_failure() {
+        let outcomes: [(Result<(), CoreError>, usize); 4] = [
+            (Ok(()), 1),
+            (Err(CoreError::Protocol("x".to_owned())), 1),
+            (Err(CoreError::RateLimited { retry_after: None }), 1),
+            (Err(CoreError::Network), 2),
+        ];
+        for (outcome, logins) in outcomes {
+            let (fake, pool) = pool(FakeScript::default());
+            let lease = pool.checkout().await.expect("session");
+            let label = format!("{outcome:?}");
+            let _ = lease.settle(outcome);
+            pool.checkout().await.expect("next session").release();
+            assert_eq!(fake.login_count(), logins, "after {label}");
         }
     }
 

@@ -13,7 +13,7 @@
 [![Glama MCP server](https://glama.ai/mcp/servers/AlexanderTar/ibridge-mcp/badges/score.svg)](https://glama.ai/mcp/servers/AlexanderTar/ibridge-mcp)
 [![Glama MCP connector](https://glama.ai/mcp/connectors/io.github.AlexanderTar/ibridge/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.AlexanderTar/ibridge)
 
-An [MCP](https://modelcontextprotocol.io) server that lets Claude and other MCP clients read, search and manage your iCloud Mail, Calendar and Contacts.
+iBridge is an open-source [MCP](https://modelcontextprotocol.io) server for iCloud Mail, Calendar and Contacts. It lets Claude and other MCP clients read, search and manage them.
 
 It talks to iCloud over IMAP, SMTP, CalDAV and CardDAV with an app-specific password. Your Apple ID password is never used. Run it on your machine, run your own hosted copy, or use the hosted connector at [ibridge.fyi](https://ibridge.fyi).
 
@@ -99,6 +99,37 @@ docker build -t ibridge:src .
 ## Reminders
 
 The reminders tools read and change old-style reminder lists only. Apple's newer Reminders format is not visible over CalDAV, so iBridge cannot see those lists, and the list tool says so. Calendar events are not affected.
+
+## FAQ
+
+**Is iBridge made by Apple?**
+No. It is an independent, unofficial service.
+
+**Which assistants can use it?**
+Claude, ChatGPT, Grok, Muse and any assistant that supports MCP connectors.
+
+**Which password do I give it?**
+An app-specific password from your Apple Account, never your main one.
+
+**Is iBridge safe to use with my iCloud account?**
+iBridge never uses your Apple ID password. You give it an app-specific password, which you can revoke at account.apple.com. It stores that password encrypted with AES-256-GCM, under a key that exists only in the token your assistant holds, so a copy of its database can't reveal it. The limit: the server sees the password while you sign in and while a request runs, so connect only to a server whose operator you trust, or run iBridge yourself. Read the [security model](docs/security-model.md).
+
+**What can iBridge see in my iCloud?**
+While a request runs, iBridge reads the mail, events and contacts that request asks for and passes them to your assistant as plain text. It doesn't store mail, calendars or contacts, and it sends no analytics. It contacts only iCloud, plus Apple, Google and Stripe for sign-in and billing, and a sender's own address when you unsubscribe with one click.
+
+Text in mail, events and contacts arrives with hidden characters and hidden HTML removed, but a model can still be misled by visible text. In read-only mode every tool that changes anything is hidden and rejected.
+
+**How much does it cost?**
+US$1.99/month or US$19.99/year. Running it yourself is free.
+
+**How do I cancel?**
+Open your [account page](https://mcp.ibridge.fyi/account) and choose Manage billing. A cancellation takes effect at the end of the period you've paid for, and you keep access until then. Running iBridge yourself has no subscription.
+
+**Can I run it myself?**
+Yes. It is open source. Run it in Claude Desktop or Claude Code, or self-host it with Docker.
+
+**Doesn't ChatGPT already have its own iCloud plugins?**
+Yes. OpenAI added iCloud Mail and Calendar plugins to ChatGPT on 27 October 2026, on all ChatGPT plans on the web, the desktop app and iOS. iBridge is a separate MCP server that covers Mail, Calendar and Contacts and works with Claude and other MCP assistants. Source: [OpenAI release notes](https://help.openai.com/en/articles/6825453-chatgpt-release-notes), 27 October 2026.
 
 ## Security
 

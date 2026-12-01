@@ -8,7 +8,7 @@ iBridge is an open-source MCP server for iCloud Mail, Calendar and Contacts.
 
 ## Description
 
-Used in `crates/ibridge/Cargo.toml`, `server.json` and the GitHub repository description:
+Used in `crates/ibridge/Cargo.toml` and `server.json`. The same wording is proposed for the GitHub repository description, which is awaiting approval and not applied yet:
 
 > Open-source MCP server for iCloud Mail, Calendar and Contacts.
 
@@ -20,7 +20,7 @@ https://ibridge.fyi
 
 mcp, mcp-server, icloud, apple, imap, smtp, caldav, carddav, claude, rust, self-hosted
 
-Set them with:
+The topics were applied on 2026-12-01 with:
 
 ```sh
 gh repo edit AlexanderTar/ibridge-mcp --add-topic mcp --add-topic mcp-server --add-topic icloud --add-topic apple --add-topic imap --add-topic smtp --add-topic caldav --add-topic carddav --add-topic claude --add-topic rust --add-topic self-hosted

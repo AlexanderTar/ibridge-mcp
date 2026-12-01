@@ -343,7 +343,6 @@ function checkCrawlFiles() {
   const row = (footer.match(/<[a-z]+\b[^>]*class="listed-on"[^>]*>[\s\S]*?<\/ul>/) || [""])[0];
   assert(row !== "", "homepage footer: missing the .listed-on row");
   assert(visibleText(row).startsWith("Listed on "), 'the row must be labelled "Listed on"');
-  assert(/<span class="caption">Listed on<\/span>/.test(row), 'the "Listed on" label must be a .caption (tertiary colour), so it reads as a heading, not a fourth link');
   const links = [...row.matchAll(/<a\b[^>]*>[^<]*<\/a>/g)].map((m) => m[0]);
   assert(links.length === 3, `the row must hold three links (found ${links.length})`);
   for (const [label, url] of LISTED_ON) {
@@ -508,6 +507,20 @@ async function checkRendered() {
           const result = await page.evaluate(() => axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] } }));
           for (const v of result.violations) fail(`${where}: axe ${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 100)}`);
           for (const v of await page.evaluate(() => window.__csp)) problems.push(`CSP violation: ${v}`);
+          if (label === "home") {
+            // The "Listed on" label reads as a caption: the tertiary text colour, not the link colour of the three links after it.
+            const colours = await page.evaluate(() => {
+              const row = document.querySelector("footer .listed-on");
+              const labelEl = [...row.querySelectorAll("*")].find((e) => e.children.length === 0 && e.textContent.trim() === "Listed on");
+              const probe = Object.assign(document.createElement("i"), { style: "color: var(--color-text-tertiary)" });
+              document.body.append(probe);
+              const tertiary = getComputedStyle(probe).color;
+              probe.remove();
+              return { label: labelEl && getComputedStyle(labelEl).color, link: getComputedStyle(row.querySelector("a")).color, tertiary };
+            });
+            if (colours.label !== colours.tertiary) problems.push(`the "Listed on" label is ${colours.label}, not the tertiary text colour ${colours.tertiary}`);
+            if (colours.label === colours.link) problems.push(`the "Listed on" label has the link colour ${colours.link}, so it reads as a fourth link`);
+          }
           for (const p of problems) fail(`${where}: ${p}`);
           if (label === "home" && viewport.width === 1440 && scheme === "light") await checkCopyButtons(page, browser, origin);
           await page.close();

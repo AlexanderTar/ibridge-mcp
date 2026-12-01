@@ -231,7 +231,9 @@ impl<C: Connect> ImapPool<C> {
             if session.idle_at.elapsed() > IDLE_LIMIT {
                 continue;
             }
-            if session.session.noop().await.is_ok() {
+            // async-imap's `noop()` returns Ok on an ended stream, so read the tagged OK ourselves.
+            let probed = run_checked(&mut session.session, "NOOP", |_| {}).await;
+            if matches!(probed, Ok(Checked { unparsed: false })) {
                 return Some(session);
             }
         }
@@ -631,6 +633,32 @@ mod tests {
             "the broken session is dropped, not probed, commands {:?}",
             fake.commands()
         );
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_stream_ended_is_not_reused() {
+        let (fake, pool) = pool(corrupt_once());
+        let mut lease = pool.checkout().await.expect("session");
+        let session = lease.session_mut().expect("session");
+        session.select("INBOX").await.expect("select");
+        let reply = lease
+            .run("UID FETCH 1:* (UID)", |_| {})
+            .await
+            .expect("an unparsed reply is not an error");
+        assert!(reply.unparsed, "the corrupt FETCH ends the stream");
+        // The caller forgot to discard. The pool's own check has to catch it.
+        lease.release();
+        let mut again = pool.checkout().await.expect("next session");
+        assert_eq!(
+            fake.login_count(),
+            2,
+            "the ended stream fails the reuse check and a fresh session logs in"
+        );
+        let session = again.session_mut().expect("session");
+        session
+            .select("INBOX")
+            .await
+            .expect("the fresh session works");
     }
 
     #[tokio::test]

@@ -48,20 +48,21 @@ async fn list_with<C: Connect>(
     lease: &mut super::pool::Lease<'_, C>,
 ) -> Result<Vec<ListedMailbox>, CoreError> {
     let mut found = Vec::new();
-    let reply = lease.run("LIST \"\" *", |response| {
-        let Response::MailboxData(MailboxDatum::List(data)) = response else {
-            return;
-        };
-        if unselectable(&data.name_attributes) {
-            return;
-        }
-        let Ok(path) = MailboxPath::try_from(data.name.as_ref()) else {
-            return;
-        };
-        let (role, special_use) = role_of(data.name.as_ref(), &data.name_attributes);
-        found.push((path, role, special_use));
-    })
-    .await?;
+    let reply = lease
+        .run("LIST \"\" *", |response| {
+            let Response::MailboxData(MailboxDatum::List(data)) = response else {
+                return;
+            };
+            if unselectable(&data.name_attributes) {
+                return;
+            }
+            let Ok(path) = MailboxPath::try_from(data.name.as_ref()) else {
+                return;
+            };
+            let (role, special_use) = role_of(data.name.as_ref(), &data.name_attributes);
+            found.push((path, role, special_use));
+        })
+        .await?;
     if reply.unparsed {
         return Err(CoreError::Protocol("imap command failed".to_owned()));
     }

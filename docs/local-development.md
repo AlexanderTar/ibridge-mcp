@@ -55,3 +55,22 @@ Traps:
 - A quiet machine hides the race. 50 stress iterations with no load all passed. Always add load.
 - `--stress-count` runs the whole filtered set each iteration. A failure's name tells which test; do not assume it is the one named in CI. The rotation test failed too.
 - A fixed `std::thread::sleep` in a test is also a guess, not a fix. Wait for the signal.
+
+## IMAP pool: never reuse a session whose stream ended
+
+**Cause.** When async-imap's parser rejects a reply line, it ends that connection's stream for good: `ImapStream` sets `read_closed` and every later read returns `None` (`imap_stream.rs`, `poll_next`). `run_checked` reports this as `Ok(Checked { unparsed: true })`, so a search that hits one unreadable message returns normally with `warnings` set. If the caller then puts the session back in the pool, every later call on that account fails at once. `select` and `status` return default values on an ended stream, not errors, so a search then fails with `Protocol` (no `UIDVALIDITY`) and a mailbox list fails with `Network`. The client sees a bare "internal error" until the connection is dropped, and an agent that polls mail keeps it alive.
+
+**Rules** (`crates/ibridge-mail/src/imap/pool.rs`):
+
+- Every call that leases a session ends with `lease.settle(result)`, never `lease.release()`. `settle` puts the session back only when the stream is good. It drops the lease, which frees the slot without reuse, after `CoreError::Network` or after any command that came back unparsed. `Protocol` and `RateLimited` come from a tagged `NO` or `BAD`, so the session stays.
+- Run commands with `lease.run(...)`, not `run_checked(session, ...)`. `Lease::run` is what records an unparsed reply on the lease. `lease.release()` stays only for code that has not run a command.
+- `ImapPool::reuse` probes an idle session with a `NOOP` read through `run_checked`. Never use `Session::noop()` for this: in async-imap 0.12 `parse_noop` returns `Ok(())` when the stream yields `None` (`parse.rs`), so `noop()` passes on an ended stream. The probe is the backstop for the silent `select` and `status` cases, which `settle` cannot see.
+- Never print or log the parse error's `Display` or `Debug`. async-imap formats it as `"{:?} during parsing of {:?}"` with the whole unread buffer, which is mail content and can be about 110 KiB. Record the command, the UID and the error kind only.
+
+**Tests.** `crates/ibridge-mail/src/imap/pool.rs`, module `tests`:
+
+- `search_after_an_unparsed_reply_logs_in_again`, `get_message_after_an_unparsed_reply_logs_in_again`, `list_mailboxes_after_an_unparsed_reply_logs_in_again` and `a_write_after_an_unparsed_reply_logs_in_again` use `FakeScript { corrupt_fetch_once: true, .. }` (only the first inbox `FETCH` is corrupt, on any connection). They assert a second `LOGIN` and that no `NOOP` came before it, so they fail when `settle` stops discarding even though the `NOOP` probe would catch the dead session later.
+- `settle_discards_the_session_only_after_a_network_failure` is the keep/discard table; `a_clean_refusal_keeps_the_session` covers a tagged `NO`.
+- `a_session_whose_stream_ended_is_not_reused` releases a lease directly after an unparsed reply and asserts the probe fails it.
+
+Reproduce against the real server with the owner's test account (read-only; prints status, counts and timing only): a scratch crate that depends on `ibridge-mail` by path and runs an unfiltered INBOX search, then a `since` search and an `unread` search. Before the fix the second and third fail in 0.00 s with `Protocol`. Reproduce in the fake with `cargo nextest run -p ibridge-mail -E 'test(/unparsed_reply|stream_ended|settle_discards/)'`.

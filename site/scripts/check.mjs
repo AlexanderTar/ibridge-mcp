@@ -63,10 +63,26 @@ const resolvesLocally = (href) => {
   const path = href.split("#")[0].replace(/^\//, "");
   return path === "" || existsSync(join(PUBLIC, path)) || existsSync(join(PUBLIC, `${path}.html`));
 };
+// GEO I2: the title and the h1 say what iBridge is, and the definition sentence leads the page.
+const HOME_TITLE = "iBridge · iCloud MCP server for your AI assistant";
+const H1 = "An iCloud MCP server for your AI assistant.";
+const DEFINITION = "iBridge is an open-source MCP server for iCloud Mail, Calendar and Contacts.";
+// Facts from README.md (tools, protocols, app-specific password, read-only mode, cargo install). Each row is pinned by its label and text.
+const FACTS = [
+  ["Tools", ["Mail: list mailboxes, search, read messages and attachments, create drafts, send, unsubscribe, move and set flags.",
+    "Calendar: list calendars, search and read events, create, update and delete them.",
+    "Contacts: search and read contacts, create, update and delete them.",
+    "An account status tool reports which services are reachable."]],
+  ["Protocols", ["iBridge talks to iCloud over IMAP, SMTP, CalDAV and CardDAV."]],
+  ["Sign-in", ["An app-specific password from your Apple Account. Your Apple ID password is never used."]],
+  ["Read-only mode", ["Run ibridge serve --stdio --read-only and every tool that changes anything is hidden and rejected. Drop the flag once you trust the setup."]],
+  ["Install", ["cargo install ibridge. You need Rust 1.98 or newer. There are no prebuilt binaries, so it builds with Rust."]],
+];
+const FACT_CODE = ["ibridge serve --stdio --read-only", "cargo install ibridge"];
 const REQUIRED_COPY = [
   "How it works", "Pricing", "FAQ", "GitHub", "Connect",
-  "Your iCloud, in your AI assistant.",
-  "iBridge lets Claude and other AI assistants read and manage your iCloud Mail, Calendar and Contacts.",
+  H1, DEFINITION, "It lets Claude and other AI assistants read and manage them.",
+  "Facts", "What the iCloud MCP server does", ...FACTS.flatMap(([label, rows]) => [label, ...rows]),
   "Run it for free", CONNECTOR,
   "From US$1.99/month. Open source and free to run yourself.",
   "Try asking",
@@ -115,6 +131,22 @@ function checkPage() {
   assert(!/\bibridge\b/.test(attrText.replace(/https?:\/\/\S+/g, "")), "lowercase 'ibridge' in an alt, title, aria-label or meta content");
   assert(/<title>[^<]*iBridge[^<]*<\/title>/.test(html), "page title must name iBridge");
   assert(code.length >= 3, "expected connector box, step box and Claude Code box");
+
+  // GEO I2: title, h1 and the definition sentence; the facts block and its code.
+  const h1 = (html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/) || [])[1] ?? "";
+  assert(squash(visibleText(h1)) === squash(H1), `h1 must read "${H1}" (reads "${visibleText(h1)}")`);
+  assert(/MCP server/.test(visibleText(h1)) && /MCP server/.test((html.match(/<title>([^<]*)<\/title>/) || [])[1] ?? ""), "title and h1 must both say MCP server");
+  const lede = (html.match(/<p class="lede">([\s\S]*?)<\/p>/) || [])[1] ?? "";
+  assert(visibleText(lede).startsWith(DEFINITION), `the lede must open with the definition sentence "${DEFINITION}"`);
+  assert(html.indexOf("</h1>") < html.indexOf('<p class="lede">') && html.indexOf('<p class="lede">') < html.indexOf('class="btn-row"'), "the definition must come right after the h1, before the buttons");
+  const facts = (html.match(/<section\b[^>]*id="facts"[\s\S]*?<\/section>/) || [""])[0];
+  assert(facts !== "", "missing the #facts section");
+  const rows = [...facts.matchAll(/<dt>([\s\S]*?)<\/dt>\s*<dd>([\s\S]*?)<\/dd>/g)].map((m) => [visibleText(m[1]), squash(visibleText(m[2]))]);
+  assert(rows.length === FACTS.length, `the facts list needs ${FACTS.length} rows (found ${rows.length})`);
+  FACTS.forEach(([label, want], i) => assert(rows[i]?.[0] === label && rows[i][1] === squash(want.join(" ")), `facts row ${i + 1} must read "${label}": ${want.join(" ")}`));
+  const factCode = [...facts.matchAll(/<code>([^<]*)<\/code>/g)].map((m) => m[1]);
+  assert(JSON.stringify(factCode) === JSON.stringify(FACT_CODE), `facts code must be ${JSON.stringify(FACT_CODE)} (found ${JSON.stringify(factCode)})`);
+  assert(html.indexOf('id="pricing"') < html.indexOf('id="facts"') && html.indexOf('id="facts"') < html.indexOf('id="faq"'), "the facts section sits between pricing and the FAQ");
 
   // Copy buttons: icon buttons with an accessible "Copy" label, one per copy box.
   const boxes = [...html.matchAll(/<(?:div|span)\b[^>]*class="copy-box"[^>]*>[\s\S]*?<\/button>/gi)].map((m) => m[0]);
@@ -382,10 +414,10 @@ function checkIcons() {
   const manifest = read(join(PUBLIC, "site.webmanifest"));
   assert(manifest.includes('"name": "iBridge"') && manifest.includes("icon-512.png"), "site.webmanifest must name iBridge and list icon-512.png");
   assert(tag(/<link\b[^>]*rel="canonical"[^>]*href="([^"]*)"/) === `${SITE_URL}/`, "canonical link must be https://ibridge.fyi/");
-  assert(tag(/<title>([^<]*)<\/title>/) === "iBridge · Connect iCloud to your AI assistant", "title must be 'iBridge · Connect iCloud to your AI assistant'");
+  assert(tag(/<title>([^<]*)<\/title>/) === HOME_TITLE, `title must be '${HOME_TITLE}'`);
   const desc = meta("name", "description");
   assert(desc === "iBridge lets Claude and other AI assistants read and manage your iCloud Mail, Calendar and Contacts.", "meta description must match the approved hero line");
-  assert(meta("property", "og:title") === "iBridge · Connect iCloud to your AI assistant", "og:title");
+  assert(meta("property", "og:title") === HOME_TITLE, "og:title must equal the title");
   assert(desc !== "" && meta("property", "og:description") === desc, "og:description must equal the description");
   assert(meta("property", "og:type") === "website", "og:type must be website");
   assert(meta("property", "og:url") === `${SITE_URL}/`, "og:url");
@@ -526,6 +558,7 @@ async function checkRendered() {
             });
             if (colours.label !== colours.tertiary) problems.push(`the "Listed on" label is ${colours.label}, not the tertiary text colour ${colours.tertiary}`);
             if (colours.label === colours.link) problems.push(`the "Listed on" label has the link colour ${colours.link}, so it reads as a fourth link`);
+            for (const p of await homeLayoutProblems(page, viewport.width)) problems.push(p);
           }
           for (const p of problems) fail(`${where}: ${p}`);
           if (label === "home" && viewport.width === 1440 && scheme === "light") await checkCopyButtons(page, browser, origin);
@@ -534,6 +567,35 @@ async function checkRendered() {
       }
     }
   } finally { await browser.close(); server.close(); }
+}
+
+// GEO I2: the rendered layout of the hero text and the facts list, measured in the browser at 390 and 1440 wide.
+async function homeLayoutProblems(page, width) {
+  const m = await page.evaluate(() => {
+    const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
+    const h1 = document.querySelector("h1");
+    const lede = document.querySelector(".hero .lede");
+    const rows = [...document.querySelectorAll("#facts dl > div")].map((row) => ({ dt: box(row.querySelector("dt")), dd: box(row.querySelector("dd")) }));
+    return {
+      inner: window.innerWidth,
+      h1: h1 && box(h1), lede: lede && box(lede), btn: box(document.querySelector(".hero .btn-row")),
+      rows,
+      code: [...document.querySelectorAll("#facts code")].map((c) => ({ text: c.textContent, ...box(c) })),
+      factsText: [...document.querySelectorAll("#facts h2, #facts dt, #facts dd")].map((e) => ({ text: e.textContent.trim().slice(0, 20), ...box(e) })),
+    };
+  });
+  const out = [];
+  if (!m.h1 || !m.lede) return ["the hero needs an h1 and a lede"];
+  if (m.h1.l < 0 || m.h1.r > m.inner) out.push(`the h1 leaves the viewport (${Math.round(m.h1.l)} to ${Math.round(m.h1.r)} of ${m.inner})`);
+  if (!(m.h1.b <= m.lede.t && m.lede.b <= m.btn.t)) out.push("the definition must sit between the h1 and the buttons");
+  if (m.rows.length !== 5) out.push(`expected 5 facts rows in the layout, found ${m.rows.length}`);
+  for (const [i, r] of m.rows.entries()) {
+    if (width >= 800) { if (!(r.dd.l >= r.dt.r && r.dd.t < r.dt.b + 40)) out.push(`facts row ${i + 1}: at ${width}px the label and its text must sit side by side`); }
+    else if (!(r.dd.t >= r.dt.b - 1)) out.push(`facts row ${i + 1}: at ${width}px the text must sit below its label`);
+    if (i > 0 && !(r.dt.t >= m.rows[i - 1].dd.b - 1)) out.push(`facts row ${i + 1}: rows overlap`);
+  }
+  for (const e of [...m.factsText, ...m.code]) if (e.l < 0 || e.r > m.inner + 0.5) out.push(`facts text "${e.text}" leaves the viewport (${Math.round(e.l)} to ${Math.round(e.r)} of ${m.inner})`);
+  return out;
 }
 
 // The tile border on the Open Graph card is a hairline like the other icon sizes, not scaled up with the tile.

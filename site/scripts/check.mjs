@@ -47,10 +47,13 @@ const CRATES = "https://crates.io/crates/ibridge";
 const REGISTRY = "https://registry.modelcontextprotocol.io/?q=io.github.AlexanderTar/ibridge";
 const LICENSE_URL = "https://www.apache.org/licenses/LICENSE-2.0";
 const GLAMA = "https://glama.ai/mcp/servers/AlexanderTar/ibridge-mcp";
+const SECURITY_MODEL = `${GITHUB}/blob/main/docs/security-model.md`;
+// Primary source for the ChatGPT answer: OpenAI's release notes, entry "October 27, 2026: iCloud Mail and Calendar plugins in ChatGPT" (read 2026-12-01).
+const OPENAI_NOTES = "https://help.openai.com/en/articles/6825453-chatgpt-release-notes";
 // Links to other sites. Privacy and Terms are pages of this site (/privacy, /terms), not links to mcp.ibridge.fyi.
 const ALLOWED_EXTERNAL = new Set([
   CONNECTOR, ACCOUNT, GITHUB,
-  `${GITHUB}/blob/main/docs/security-model.md`,
+  SECURITY_MODEL, OPENAI_NOTES,
   "https://support.apple.com/102654",
   "https://schema.org", // the JSON-LD @context: a vocabulary name, never fetched
   // The "Listed on" row: each URL was fetched and resolves (crates.io API, registry search page, Glama page) on 2026-11-27.
@@ -79,6 +82,25 @@ const FACTS = [
   ["Install", ["cargo install ibridge. You need Rust 1.98 or newer. There are no prebuilt binaries, so it builds with Rust."]],
 ];
 const FACT_CODE = ["ibridge serve --stdio --read-only", "cargo install ibridge"];
+// GEO I2: the FAQ, in page order. Answers come from README.md and docs/security-model.md, except the ChatGPT answer (OpenAI release notes, 2026-10-27)
+// and the cancel answer (this site's terms). The user approved this wording on 2026-12-01. Each entry: question, answer paragraphs, links the answer must carry.
+const FAQ = [
+  ["Is iBridge made by Apple?", ["No. It's an independent, unofficial service."], []],
+  ["Which assistants can use it?", ["Claude, ChatGPT, Grok, Muse and any assistant that supports MCP connectors."], []],
+  ["Which password do I give it?", ["An app-specific password from your Apple Account, never your main one."], []],
+  ["Is iBridge safe to use with my iCloud account?", [
+    "iBridge never uses your Apple ID password. You give it an app-specific password, which you can revoke at account.apple.com. It stores that password encrypted with AES-256-GCM, under a key that exists only in the token your assistant holds, so a copy of its database can't reveal it. The limit: the server sees the password while you sign in and while a request runs, so connect only to a server whose operator you trust, or run iBridge yourself.",
+    "Read the security model."], [SECURITY_MODEL]],
+  ["What can iBridge see in my iCloud?", [
+    "While a request runs, iBridge reads the mail, events and contacts that request asks for and passes them to your assistant as plain text. It doesn't store mail, calendars or contacts, and it sends no analytics. It contacts only iCloud, plus Apple, Google and Stripe for sign-in and billing, and a sender's own address when you unsubscribe with one click.",
+    "Text in mail, events and contacts arrives with hidden characters and hidden HTML removed, but a model can still be misled by visible text. In read-only mode every tool that changes anything is hidden and rejected."], []],
+  ["How much does it cost?", ["US$1.99/month or US$19.99/year. Running it yourself is free."], []],
+  ["How do I cancel?", ["Open your account page and choose Manage billing. A cancellation takes effect at the end of the period you've paid for, and you keep access until then. Running iBridge yourself has no subscription."], [ACCOUNT]],
+  ["Can I run it myself?", ["Yes. It's open source. Run it in Claude Desktop or Claude Code, or self-host it with Docker."], []],
+  ["Doesn't ChatGPT already have its own iCloud plugins?", [
+    "Yes. OpenAI added iCloud Mail and Calendar plugins to ChatGPT on 27 October 2026, on all ChatGPT plans on the web, the desktop app and iOS. iBridge is a separate MCP server that covers Mail, Calendar and Contacts and works with Claude and other MCP assistants.",
+    "Source: OpenAI release notes, 27 October 2026."], [OPENAI_NOTES]],
+];
 const REQUIRED_COPY = [
   "How it works", "Pricing", "FAQ", "GitHub", "Connect",
   H1, DEFINITION, "It lets Claude and other AI assistants read and manage them.",
@@ -99,11 +121,7 @@ const REQUIRED_COPY = [
   "Ready to go, or run it yourself.",
   "Nothing to install", "Works in Claude and other assistants", "Cancel any time",
   "Open source", "Free", "Apache-2.0", "Claude Desktop", "Claude Code", "Docker", "View on GitHub",
-  "Is iBridge made by Apple?", "No. It's an independent, unofficial service.",
-  "Which assistants can use it?", "Claude, GrokBot and any assistant that supports MCP connectors.",
-  "Which password do I give it?", "An app-specific password from your Apple Account, never your main one.",
-  "How much does it cost?", "US$1.99/month or US$19.99/year. Running it yourself is free.",
-  "Can I run it myself?", "Yes. It's open source. Run it in Claude Desktop or Claude Code, or self-host it with Docker.",
+  ...FAQ.flatMap(([q, answer]) => [q, ...answer]),
   "Privacy", "Terms", "Account",
   "iBridge is an unofficial service. It is not affiliated with or endorsed by Apple. iCloud is a trademark of Apple Inc.",
 ];
@@ -146,6 +164,17 @@ function checkPage() {
   FACTS.forEach(([label, want], i) => assert(rows[i]?.[0] === label && rows[i][1] === squash(want.join(" ")), `facts row ${i + 1} must read "${label}": ${want.join(" ")}`));
   const factCode = [...facts.matchAll(/<code>([^<]*)<\/code>/g)].map((m) => m[1]);
   assert(JSON.stringify(factCode) === JSON.stringify(FACT_CODE), `facts code must be ${JSON.stringify(FACT_CODE)} (found ${JSON.stringify(factCode)})`);
+  // GEO I2 unit 2: the FAQ is exactly these questions in this order, each answer matching, with the links the answer needs.
+  const faqSection = (html.match(/<section\b[^>]*id="faq"[\s\S]*?<\/section>/) || [""])[0];
+  const faqItems = [...faqSection.matchAll(/<details>\s*<summary>([\s\S]*?)<\/summary>\s*<div class="answer">([\s\S]*?)<\/div>\s*<\/details>/g)];
+  assert(faqItems.length === FAQ.length, `the FAQ needs ${FAQ.length} questions (found ${faqItems.length})`);
+  FAQ.forEach(([q, answer, links], i) => {
+    const got = faqItems[i];
+    assert(got && squash(visibleText(got[1])) === squash(q), `FAQ ${i + 1} must ask "${q}" (asks "${got ? visibleText(got[1]) : "nothing"}")`);
+    assert(got && squash(visibleText(got[2])) === squash(answer.join(" ")), `FAQ "${q}": the answer must read "${answer.join(" ")}"`);
+    for (const href of links) assert(got && got[2].includes(`href="${href}"`), `FAQ "${q}": the answer must link ${href}`);
+  });
+  assert(!/GrokBot/.test(text), "GrokBot is named Grok");
   assert(html.indexOf('id="pricing"') < html.indexOf('id="facts"') && html.indexOf('id="facts"') < html.indexOf('id="faq"'), "the facts section sits between pricing and the FAQ");
 
   // Copy buttons: icon buttons with an accessible "Copy" label, one per copy box.
@@ -595,6 +624,19 @@ async function homeLayoutProblems(page, width) {
     if (i > 0 && !(r.dt.t >= m.rows[i - 1].dd.b - 1)) out.push(`facts row ${i + 1}: rows overlap`);
   }
   for (const e of [...m.factsText, ...m.code]) if (e.l < 0 || e.r > m.inner + 0.5) out.push(`facts text "${e.text}" leaves the viewport (${Math.round(e.l)} to ${Math.round(e.r)} of ${m.inner})`);
+  // The FAQ, every answer open: each question is a 44px tap target and each answer fits the viewport.
+  const faq = await page.evaluate(() => {
+    const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: el.scrollWidth, c: el.clientWidth }; };
+    document.querySelectorAll("#faq details").forEach((d) => { d.open = true; });
+    return { inner: window.innerWidth, items: [...document.querySelectorAll("#faq details")].map((d) => ({ q: d.querySelector("summary").textContent.trim(), summary: box(d.querySelector("summary")), answer: box(d.querySelector(".answer")) })) };
+  });
+  if (faq.items.length !== 9) out.push(`expected 9 FAQ items in the layout, found ${faq.items.length}`);
+  for (const [i, it] of faq.items.entries()) {
+    if (it.summary.b - it.summary.t < 44) out.push(`FAQ "${it.q}": the question is ${Math.round(it.summary.b - it.summary.t)}px tall, under the 44px tap target`);
+    if (it.answer.l < 0 || it.answer.r > faq.inner + 0.5 || it.answer.w > it.answer.c) out.push(`FAQ "${it.q}": the answer leaves the viewport or its box`);
+    if (!(it.answer.t >= it.summary.b - 1)) out.push(`FAQ "${it.q}": the answer must sit below its question`);
+    if (i > 0 && !(it.summary.t >= faq.items[i - 1].answer.b - 1)) out.push(`FAQ "${it.q}": overlaps the answer above`);
+  }
   return out;
 }
 

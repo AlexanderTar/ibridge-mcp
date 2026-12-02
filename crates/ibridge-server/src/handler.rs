@@ -30,7 +30,7 @@ use crate::dto::{
     UnsubscribeOut, UnsubscribeParams, UnsubscribeStatus, UnsubscribedOut,
 };
 use crate::error_map::{MappedError, map_core_error};
-use crate::failure_log::{logged, tool_label};
+use crate::failure_log::{CallContext, logged_for, tool_label};
 use crate::mail_api::{MailApi, MailDest, Unsubscribed};
 use crate::sanitize::strip_hidden;
 use crate::save::{safe_name, save_unique};
@@ -1156,7 +1156,12 @@ where
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
         let tool = tool_label(&request.name).to_owned();
-        logged(&tool, async {
+        let call_log = CallContext::new(
+            &self.account.apple_id,
+            self.router.get(&request.name),
+            request.arguments.as_ref(),
+        );
+        logged_for(&tool, &call_log, async {
             let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
             self.router.call(call).await
         })

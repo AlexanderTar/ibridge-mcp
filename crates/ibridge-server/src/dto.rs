@@ -113,6 +113,24 @@ pub struct GetAttachmentParams {
     /// `next_offset` to read the next page.
     #[serde(default)]
     pub offset: u64,
+    /// How a binary page comes back. `auto` (the default) puts the base64 in the text
+    /// content, which is what a model reads, and leaves it out of `structuredContent`.
+    /// `bytes` puts it in `structuredContent.bytes_base64` only, for a program that
+    /// reads that field.
+    #[serde(default)]
+    pub form: AttachmentForm,
+}
+
+/// Where the bytes of a binary attachment page go in the tool result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum AttachmentForm {
+    /// In the text content, once.
+    #[default]
+    Auto,
+    /// In `structuredContent.bytes_base64`, once.
+    Bytes,
 }
 
 /// Arguments for `mail_save_attachment`.

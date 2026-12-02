@@ -29,8 +29,8 @@ pub use contacts_dto::{
 };
 pub use contacts_tools::NoContacts;
 pub use dto::{
-    FlagParams, GetAttachmentParams, GetMessageParams, MoveParams, SaveAttachmentParams,
-    SearchParams, SendParams,
+    AttachmentForm, FlagParams, GetAttachmentParams, GetMessageParams, MoveParams,
+    SaveAttachmentParams, SearchParams, SendParams,
 };
 pub use error_map::{MappedError, map_core_error};
 pub use handler::IbridgeServer;

@@ -24,6 +24,8 @@ tokio.workspace = true
 trait-variant.workspace = true
 
 [dev-dependencies]
+ibridge-auth.workspace = true
+ibridge-mail.workspace = true
 ibridge-testkit.workspace = true
 insta.workspace = true
 rmcp = { workspace = true, features = ["client"] }

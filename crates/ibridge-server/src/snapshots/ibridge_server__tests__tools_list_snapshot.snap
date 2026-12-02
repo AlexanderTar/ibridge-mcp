@@ -140,8 +140,29 @@ expression: tools
     "title": "Get attachment",
     "description": "Fetches one attachment as text, or a binary one as base64 in pages of up to 16 KiB. While next_offset is set, call again with offset set to it; decode each page's bytes_base64 and join them in order to rebuild the file. The file name and text are as the sender wrote them.",
     "inputSchema": {
+      "$defs": {
+        "AttachmentForm": {
+          "description": "Where the bytes of a binary attachment page go in the tool result.",
+          "oneOf": [
+            {
+              "const": "auto",
+              "description": "In the text content, once.",
+              "type": "string"
+            },
+            {
+              "const": "bytes",
+              "description": "In `structuredContent.bytes_base64`, once.",
+              "type": "string"
+            }
+          ]
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
+        "form": {
+          "$ref": "#/$defs/AttachmentForm",
+          "description": "How a binary page comes back. `auto` (the default) puts the base64 in the text\ncontent, which is what a model reads, and leaves it out of `structuredContent`.\n`bytes` puts it in `structuredContent.bytes_base64` only, for a program that\nreads that field."
+        },
         "id": {
           "description": "Opaque message id.",
           "type": "string"

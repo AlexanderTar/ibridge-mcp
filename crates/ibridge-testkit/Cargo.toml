@@ -9,6 +9,7 @@ description = "Scripted protocol fakes, fixtures and test containers."
 publish = false
 
 [dependencies]
+base64.workspace = true
 bytes.workspace = true
 http.workspace = true
 http-body-util.workspace = true

@@ -21,10 +21,10 @@ use crate::account::{AccountSnapshot, ServiceStatus};
 use crate::calendar_tools::{CALENDAR_TOOLS, CALENDAR_WRITE_TOOLS, NoCalendar};
 use crate::contacts_tools::{CONTACTS_TOOLS, CONTACTS_WRITE_TOOLS, NoContacts};
 use crate::dto::{
-    AccountStatusOut, AttachmentInfoOut, AttachmentOut, FlagParams, FlagsOut, GetAttachmentParams,
-    GetMessageParams, IdOut, MailboxListOut, MailboxOut, MessageOut, MoveOut, MoveParams,
-    SaveAttachmentParams, SavedAttachmentOut, SearchHitOut, SearchOut, SearchParams, SendOut,
-    SendParams, ServiceOut, ServiceState, UnsubscribeMethodOut, UnsubscribeMethodParam,
+    AccountStatusOut, AttachmentForm, AttachmentInfoOut, AttachmentOut, FlagParams, FlagsOut,
+    GetAttachmentParams, GetMessageParams, IdOut, MailboxListOut, MailboxOut, MessageOut, MoveOut,
+    MoveParams, SaveAttachmentParams, SavedAttachmentOut, SearchHitOut, SearchOut, SearchParams,
+    SendOut, SendParams, ServiceOut, ServiceState, UnsubscribeMethodOut, UnsubscribeMethodParam,
     UnsubscribeOut, UnsubscribeParams, UnsubscribeStatus, UnsubscribedOut,
 };
 use crate::error_map::{MappedError, map_core_error};
@@ -41,6 +41,9 @@ const MAILTO_NOT_SENT: &str = "The sender also offers an unsubscribe email; it w
 const NO_OTHER_ROUTE: &str =
     "The message offers no other unsubscribe route that can be used automatically.";
 const ONE_CLICK_NOTE: &str = "The sender's server accepted the one-click unsubscribe request. The sender decides when it takes effect.";
+/// The most characters of a file name or a type a page carries.
+const MAX_NAME: usize = 200;
+const MAX_TYPE: usize = 100;
 const SAVE_ATTACHMENT: &str = "mail_save_attachment";
 const MAIL_TOOLS: &[&str] = &[
     "mail_create_draft",
@@ -455,21 +458,21 @@ where
         let _permit = self.permit().await?;
         let fetched = try_mail!(self.mail.get_attachment(&id, &params.part, offset).await);
         let part = fetched.attachment;
-        let bytes_base64 = part
-            .bytes
-            .as_ref()
-            .map(|bytes| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes));
-        respond(
-            &AttachmentOut {
-                content_type: part.info.content_type,
-                name: strip_hidden(&part.info.name),
-                size: part.info.size,
-                text: part.text.as_deref().map(strip_hidden),
-                bytes_base64,
-                next_offset: widen(fetched.next_offset),
-            },
-            "attachment".to_owned(),
-        )
+        let is_binary = part.bytes.is_some();
+        let out = AttachmentOut {
+            content_type: clip(&strip_hidden(&part.info.content_type), MAX_TYPE),
+            name: clip(&strip_hidden(&part.info.name), MAX_NAME),
+            size: part.info.size,
+            text: part.text.as_deref().map(strip_hidden),
+            bytes_base64: part.bytes.as_ref().map(|bytes| {
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)
+            }),
+            next_offset: widen(fetched.next_offset),
+        };
+        if is_binary {
+            return binary_page(out, params.form);
+        }
+        respond(&out, "attachment".to_owned())
     }
 
     /// Saves one attachment into the download folder and returns its path.
@@ -783,6 +786,35 @@ pub(crate) fn respond<T: serde::Serialize>(
     // serialized JSON in `content`, which the MCP spec asks for; the summary goes in front.
     result.content.insert(0, ContentBlock::text(summary));
     Ok(result)
+}
+
+/// A page of a binary attachment, with its bytes in one place only: the text content for
+/// `auto` (a client shows the model that), `structuredContent.bytes_base64` for `bytes`.
+///
+/// The text is at most 21,848 base64 characters plus the metadata, whose name and type are
+/// clipped, so it stays under 25,000 characters, and so under Claude Code's 25,000 token
+/// cap whatever the tokenizer does.
+fn binary_page(mut out: AttachmentOut, form: AttachmentForm) -> Result<CallToolResult, ErrorData> {
+    let internal = |_| ErrorData::internal_error("internal error", None);
+    let summary = match out.next_offset {
+        Some(next) => format!("attachment page of {} bytes, next_offset {next}", out.size),
+        None => format!("last attachment page of {} bytes", out.size),
+    };
+    let mut content = vec![ContentBlock::text(summary)];
+    if form == AttachmentForm::Auto {
+        content.push(ContentBlock::text(
+            serde_json::to_string(&out).map_err(internal)?,
+        ));
+        out.bytes_base64 = None;
+    }
+    let mut result = CallToolResult::success(content);
+    result.structured_content = Some(serde_json::to_value(&out).map_err(internal)?);
+    Ok(result)
+}
+
+/// At most `max` characters of `text`.
+fn clip(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
 }
 
 pub(crate) fn mapped(error: &CoreError) -> Result<CallToolResult, ErrorData> {

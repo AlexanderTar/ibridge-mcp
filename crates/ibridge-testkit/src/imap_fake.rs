@@ -22,6 +22,8 @@ use imap_codec::imap_types::status::StatusDataItem;
 use imap_codec::{CommandCodec, GreetingCodec, ResponseCodec};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
+use crate::imap_parts::{Built, Leaf, PartRequest, Wrap, fetch_line, mixed, pattern_bytes};
+
 /// Which iCloud quirks a [`FakeImap`] injects.
 #[derive(Clone, Debug, Default)]
 #[expect(
@@ -92,6 +94,14 @@ pub struct FakeScript {
     /// `https` link and a mailto, no `List-Unsubscribe-Post`. UID 77 has an `https` link and `List-Unsubscribe-Post`,
     /// no mailto. UID 78 has a mailto with a subject and a body, nothing else. They are not search hits.
     pub unsubscribe_messages: bool,
+    /// Inbox UIDs 80 to 84 carry one attachment each, as part 2 of a `multipart/mixed` message,
+    /// base64 encoded: a 3,000 byte PNG (80), a 100,000 byte PDF (81), a 9,000 byte PDF with
+    /// 64 character lines (83) and a 9,000 byte PDF with lines of different lengths (84).
+    /// UID 82 is a PNG of `oversize_image` bytes when that is set. The decoded bytes are
+    /// [`pattern_bytes`](crate::pattern_bytes) of that length.
+    pub attachment_messages: bool,
+    /// Size of the decoded PNG in UID 82. It needs `attachment_messages`.
+    pub oversize_image: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -568,6 +578,14 @@ fn encode_reply(command: &Command<'_>, script: &FakeScript, selected: &str) -> V
         CommandBody::Search { .. } => search_reply(tag, &[]),
         CommandBody::Fetch { .. } if script.throttle_fetch => throttled(tag),
         CommandBody::Fetch {
+            sequence_set,
+            macro_or_item_names,
+            uid: true,
+            ..
+        } if selected == "INBOX" && PartRequest::of(macro_or_item_names).is_some() => {
+            part_reply(tag, script, single_uid(sequence_set), macro_or_item_names)
+        }
+        CommandBody::Fetch {
             macro_or_item_names,
             ..
         } if selected == "INBOX" => fetch_inbox(tag, script, Wanted::of(macro_or_item_names)),
@@ -670,6 +688,13 @@ fn select_reply(tag: &Tag<'_>, selected: &str, script: &FakeScript) -> Vec<u8> {
 
 fn inbox_uids(script: &FakeScript) -> Vec<u32> {
     let mut uids = vec![4, 2, 50, 7];
+    if script.attachment_messages {
+        uids.extend(
+            ATTACHMENT_UIDS
+                .into_iter()
+                .filter(|uid| *uid != 82 || script.oversize_image.is_some()),
+        );
+    }
     if script.missing_date {
         uids.push(9);
     }
@@ -680,6 +705,23 @@ fn inbox_uids(script: &FakeScript) -> Vec<u32> {
         }
     }
     uids
+}
+
+/// A fetch of the structure or of numbered sections, which answers only the message asked for.
+fn part_reply(
+    tag: &Tag<'_>,
+    script: &FakeScript,
+    uid: Option<u32>,
+    items: &MacroOrMessageDataItemNames<'_>,
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if let (Some(uid), Some(request)) = (uid, PartRequest::of(items))
+        && let Some(built) = attachment_message(uid, script)
+    {
+        bytes.extend(fetch_line(1, uid, &built, &request));
+    }
+    bytes.extend(tagged_ok(tag));
+    bytes
 }
 
 fn throttled(tag: &Tag<'_>) -> Vec<u8> {
@@ -774,7 +816,7 @@ fn fetch_inbox(tag: &Tag<'_>, script: &FakeScript, wanted: Wanted) -> Vec<u8> {
             50,
             r#"INTERNALDATE "01-Nov-2026 00:00:00 +0000" FLAGS (\Seen \Flagged) ENVELOPE (NIL "oldest" (("Ada" NIL "ada" "icloud.com")) NIL NIL NIL NIL NIL NIL NIL)"#
                 .to_owned(),
-            note_and_blob("From: Ada <ada@icloud.com>\r\nSubject: oldest\r\n"),
+            attachment_message(50, script).map_or_else(Vec::new, |built| built.raw),
         ),
         (
             7,
@@ -810,6 +852,16 @@ fn fetch_inbox(tag: &Tag<'_>, script: &FakeScript, wanted: Wanted) -> Vec<u8> {
     }
     if script.unsubscribe_messages {
         messages.extend(unsubscribe_messages());
+    }
+    for uid in ATTACHMENT_UIDS {
+        if let Some(built) = attachment_message(uid, script) {
+            messages.push((
+                uid,
+                r#"INTERNALDATE "06-Nov-2026 00:00:00 +0000" FLAGS () ENVELOPE (NIL "attachment" (("Ada" NIL "ada" "icloud.com")) NIL NIL NIL NIL NIL NIL NIL)"#
+                    .to_owned(),
+                built.raw,
+            ));
+        }
     }
     for (seq, (uid, head, body)) in messages.into_iter().enumerate() {
         let seq = u32::try_from(seq.saturating_add(1)).unwrap_or(1);
@@ -923,25 +975,57 @@ fn headed(content_type: &str, headers: &str, body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn note_and_blob(headers: &str) -> Vec<u8> {
-    let mut bytes = format!(
-        "{headers}MIME-Version: 1.0\r\n\
-        Content-Type: multipart/mixed; boundary=\"b\"\r\n\
-        \r\n\
-        --b\r\n\
-        Content-Type: text/plain; charset=utf-8\r\n\
-        Content-Disposition: attachment; filename=\"note.txt\"\r\n\
-        \r\n\
-        note\r\n\
-        --b\r\n\
-        Content-Type: application/octet-stream\r\n\
-        Content-Disposition: attachment; filename=\"blob.bin\"\r\n\
-        \r\n"
-    )
-    .into_bytes();
-    bytes.extend(std::iter::repeat_n(1_u8, 65_537));
-    bytes.extend(b"\r\n--b--");
-    bytes
+const ATTACHMENT_UIDS: [u32; 5] = [80, 81, 82, 83, 84];
+
+/// The message with attachments at `uid`. UID 50 is always there.
+fn attachment_message(uid: u32, script: &FakeScript) -> Option<Built> {
+    let headers = "From: Ada <ada@icloud.com>\r\nSubject: attachment\r\n";
+    let text = || Leaf::text_attachment("note.txt", "see the attachment");
+    let wrapped = |content_type, subtype, name, len, wrap| {
+        mixed(
+            headers,
+            &[
+                text(),
+                Leaf::base64(content_type, subtype, name, &pattern_bytes(len), wrap),
+            ],
+        )
+    };
+    match uid {
+        50 => Some(mixed(
+            "From: Ada <ada@icloud.com>\r\nSubject: oldest\r\n",
+            &[
+                Leaf::text_attachment("note.txt", "note"),
+                Leaf::raw("octet-stream", "blob.bin", vec![1_u8; 65_537]),
+            ],
+        )),
+        _ if !script.attachment_messages => None,
+        80 => Some(wrapped("image", "png", "pic.png", 3_000, Wrap::Lines(76))),
+        81 => Some(wrapped(
+            "application",
+            "pdf",
+            "doc.pdf",
+            100_000,
+            Wrap::Lines(76),
+        )),
+        82 => script
+            .oversize_image
+            .map(|len| wrapped("image", "png", "big.png", len, Wrap::Lines(76))),
+        83 => Some(wrapped(
+            "application",
+            "pdf",
+            "narrow.pdf",
+            9_000,
+            Wrap::Lines(64),
+        )),
+        84 => Some(wrapped(
+            "application",
+            "pdf",
+            "ragged.pdf",
+            9_000,
+            Wrap::Ragged,
+        )),
+        _ => None,
+    }
 }
 
 fn tagged_ok(tag: &Tag<'_>) -> Vec<u8> {

@@ -14,7 +14,7 @@ const BODY_WINDOW: usize = 40_000;
 /// The tool result carries the page twice (as text and as structured content), and
 /// Claude Code caps an MCP tool result at 25,000 tokens by default. 16 KiB of base64
 /// is a few thousand tokens, so a page stays under that cap in either copy.
-const BINARY_WINDOW: usize = 16_384;
+pub(crate) const BINARY_WINDOW: usize = 16_384;
 const MAX_ADDRESS: usize = 254;
 const MAX_SUBJECT: usize = 200;
 const MAX_BODY: usize = 1_000;
@@ -314,18 +314,51 @@ fn window(text: &str, offset: usize) -> (String, Option<usize>) {
 }
 
 fn attachment_part<'m>(message: &'m Message<'m>, part: &str) -> Result<MessagePart<'m>, CoreError> {
-    let id = part
-        .parse::<mail_parser::PartId>()
-        .map_err(|_| CoreError::NotFound)?;
     message
         .attachments()
-        .find(|item| item.id() == id)
+        .find(|item| section_of(*item) == part)
         .ok_or(CoreError::NotFound)
+}
+
+/// The IMAP section number of `part`: `2` for the second child of the message, `1.2` for the
+/// second child of its first child. A message that is not multipart has the one section `1`.
+/// It is the identifier an attachment is listed and fetched by, so a client can read the part
+/// with a partial `BODY[<section>]` fetch.
+fn section_of(part: MessagePart<'_>) -> String {
+    let mut numbers = Vec::new();
+    let mut current = part;
+    while let Some(parent) = current.parent() {
+        let index = parent
+            .children()
+            .position(|child| child.id() == current.id())
+            .unwrap_or(0);
+        numbers.push(index + 1);
+        current = parent;
+    }
+    if numbers.is_empty() {
+        numbers.push(1);
+    }
+    numbers.reverse();
+    let numbers: Vec<String> = numbers.iter().map(ToString::to_string).collect();
+    numbers.join(".")
+}
+
+/// The listing entry for a part from its own header block, with a size the caller knows.
+/// `None` when the header block does not parse.
+pub(crate) fn part_info(header: &[u8], part: &str, size: u64) -> Option<AttachmentInfo> {
+    let message = MessageParser::new().parse(header)?;
+    let root = message.root_part();
+    Some(AttachmentInfo {
+        part: part.to_owned(),
+        content_type: content_type(root),
+        size,
+        name: root.attachment_name().map_or(String::new(), str::to_owned),
+    })
 }
 
 fn attachment_info(part: MessagePart<'_>) -> AttachmentInfo {
     AttachmentInfo {
-        part: part.id().to_string(),
+        part: section_of(part),
         content_type: content_type(part),
         size: u64::try_from(part.decoded_len()).unwrap_or(u64::MAX),
         name: part.attachment_name().map_or(String::new(), str::to_owned),

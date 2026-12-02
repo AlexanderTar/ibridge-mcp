@@ -20,6 +20,16 @@ pub(crate) fn parses(bytes: &[u8]) -> bool {
     MessageParser::new().parse(bytes).is_some()
 }
 
+/// The sender address and subject a search lists for a message, or `None` when
+/// the message cannot be read.
+pub(crate) fn search_headers(bytes: &[u8]) -> Option<(String, String)> {
+    let message = MessageParser::new().parse(bytes)?;
+    Some((
+        first_address(message.from()),
+        message.subject().map_or(String::new(), str::to_owned),
+    ))
+}
+
 pub(crate) struct ReadMessage {
     pub(crate) from: String,
     pub(crate) to: Vec<String>,

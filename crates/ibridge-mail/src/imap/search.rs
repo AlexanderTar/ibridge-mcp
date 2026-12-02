@@ -91,14 +91,14 @@ async fn search_with<C: Connect>(
             warnings,
         });
     }
+    // No ENVELOPE here: iCloud writes a Message-ID that contains double quotes into it
+    // unescaped, the parser stops at that line and every later hit is lost. The sender and
+    // subject come from the bodies of the page instead, which arrive as literals.
     // ponytail: one UID FETCH for every search hit; chunk the set if a mailbox's search line exceeds the server command limit.
     let mut hits = Vec::new();
     let meta = lease
         .run(
-            &format!(
-                "UID FETCH {} (UID INTERNALDATE FLAGS ENVELOPE)",
-                uid_list(&uids)
-            ),
+            &format!("UID FETCH {} (UID INTERNALDATE FLAGS)", uid_list(&uids)),
             |response| {
                 let Response::Fetch(_, attributes) = response else {
                     return;
@@ -116,11 +116,15 @@ async fn search_with<C: Connect>(
     hits.sort_by(|left, right| right.unix.cmp(&left.unix).then(right.uid.cmp(&left.uid)));
     // A line the parser rejected closes the stream, so the bodies cannot be read.
     if meta.unparsed {
-        return page(path, validity, &hits, query, warnings, None);
+        return Ok(SearchPage {
+            messages: Vec::new(),
+            next_cursor: None,
+            warnings,
+        });
     }
     let (start, end) = window(&hits, query)?;
     if start == end {
-        return page(path, validity, &hits, query, warnings, None);
+        return page(path, validity, &hits, query, warnings, &HashMap::new());
     }
     let page_uids: Vec<u32> = hits[start..end].iter().map(|hit| hit.uid).collect();
     let mut bodies = HashMap::new();
@@ -137,15 +141,13 @@ async fn search_with<C: Connect>(
     if bodies_reply.unparsed {
         warnings = warnings.saturating_add(1);
     }
-    page(path, validity, &hits, query, warnings, Some(&bodies))
+    page(path, validity, &hits, query, warnings, &bodies)
 }
 
 struct Hit {
     uid: u32,
     unix: i64,
     day: String,
-    from: String,
-    subject: String,
     unread: bool,
     flagged: bool,
 }
@@ -187,8 +189,6 @@ fn hit_from(attributes: &[AttributeValue<'_>]) -> Option<Hit> {
         uid,
         unix,
         day,
-        from: from_text(attributes),
-        subject: subject_text(attributes),
         unread: !flags.iter().any(|flag| flag.eq_ignore_ascii_case("\\Seen")),
         flagged: flags
             .iter()
@@ -236,20 +236,18 @@ fn page(
     hits: &[Hit],
     query: &MailSearch,
     mut warnings: u32,
-    bodies: Option<&HashMap<u32, Vec<u8>>>,
+    bodies: &HashMap<u32, Vec<u8>>,
 ) -> Result<SearchPage, CoreError> {
     let (start, end) = window(hits, query)?;
     let mut messages = Vec::new();
     for hit in &hits[start..end] {
-        if let Some(bodies) = bodies {
-            let parsed = bodies
-                .get(&hit.uid)
-                .is_some_and(|bytes| crate::mime::parses(bytes));
-            if !parsed {
-                warnings = warnings.saturating_add(1);
-                continue;
-            }
-        }
+        let Some((from, subject)) = bodies
+            .get(&hit.uid)
+            .and_then(|bytes| crate::mime::search_headers(bytes))
+        else {
+            warnings = warnings.saturating_add(1);
+            continue;
+        };
         let uid = Uid::try_from(hit.uid)
             .map_err(|_| CoreError::Protocol("imap command failed".to_owned()))?;
         messages.push(MessageSummary {
@@ -258,8 +256,8 @@ fn page(
                 validity,
                 uid,
             },
-            from: hit.from.clone(),
-            subject: hit.subject.clone(),
+            from,
+            subject,
             date: hit.day.clone(),
             unread: hit.unread,
             flagged: hit.flagged,
@@ -416,39 +414,6 @@ fn imap_date(iso: &str) -> Result<String, CoreError> {
     Ok(format!("{day_num}-{month_name}-{year}"))
 }
 
-fn from_text(attributes: &[AttributeValue<'_>]) -> String {
-    let Some(address) = envelope(attributes)
-        .and_then(|envelope| envelope.from.as_ref())
-        .and_then(|addresses| addresses.first())
-    else {
-        return String::new();
-    };
-    let mailbox = lossy(address.mailbox.as_deref());
-    let host = lossy(address.host.as_deref());
-    if host.is_empty() {
-        mailbox
-    } else {
-        format!("{mailbox}@{host}")
-    }
-}
-
-fn subject_text(attributes: &[AttributeValue<'_>]) -> String {
-    envelope(attributes)
-        .and_then(|envelope| envelope.subject.as_ref())
-        .map_or(String::new(), |subject| {
-            String::from_utf8_lossy(subject).into_owned()
-        })
-}
-
-fn envelope<'a>(
-    attributes: &'a [AttributeValue<'a>],
-) -> Option<&'a async_imap::imap_proto::Envelope<'a>> {
-    attributes.iter().find_map(|attribute| match attribute {
-        AttributeValue::Envelope(envelope) => Some(envelope.as_ref()),
-        _ => None,
-    })
-}
-
 fn flag_names<'a>(attributes: &'a [AttributeValue<'a>]) -> Vec<&'a str> {
     attributes
         .iter()
@@ -459,12 +424,6 @@ fn flag_names<'a>(attributes: &'a [AttributeValue<'a>]) -> Vec<&'a str> {
             _ => None,
         })
         .unwrap_or_default()
-}
-
-fn lossy(value: Option<&[u8]>) -> String {
-    value.map_or(String::new(), |bytes| {
-        String::from_utf8_lossy(bytes).into_owned()
-    })
 }
 
 fn calendar_day(value: &str) -> Option<String> {
@@ -828,6 +787,45 @@ mod tests {
             page.warnings >= 2,
             "the undated hit and the unreadable message are both warnings, got {}",
             page.warnings
+        );
+    }
+
+    #[tokio::test]
+    async fn search_keeps_every_hit_when_one_message_id_has_quotes_inside() {
+        let inbox = MailboxPath::try_from("INBOX").expect("inbox");
+        let found = |script: FakeScript| {
+            let inbox = inbox.clone();
+            async move {
+                let (_fake, pooled) = pool(script);
+                pooled
+                    .search(&MailSearch {
+                        mailbox: Some(inbox),
+                        ..query()
+                    })
+                    .await
+                    .expect("search")
+            }
+        };
+        let plain = found(FakeScript::default()).await;
+        let quoted = found(FakeScript {
+            quoted_message_id: true,
+            ..FakeScript::default()
+        })
+        .await;
+        let summary = |page: &super::SearchPage| {
+            page.messages
+                .iter()
+                .map(|message| (message.id.uid.get(), message.subject.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            summary(&quoted),
+            summary(&plain),
+            "one message whose Message-ID has quotes must not drop the hits after it"
+        );
+        assert_eq!(
+            quoted.warnings, plain.warnings,
+            "the message is readable, so it is not a warning"
         );
     }
 

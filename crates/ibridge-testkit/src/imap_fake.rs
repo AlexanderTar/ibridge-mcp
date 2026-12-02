@@ -11,6 +11,7 @@ use imap_codec::decode::{CommandDecodeError, Decoder};
 use imap_codec::encode::Encoder;
 use imap_codec::imap_types::command::{Command, CommandBody};
 use imap_codec::imap_types::core::{Atom, LiteralMode, QuotedChar, Tag};
+use imap_codec::imap_types::fetch::{MacroOrMessageDataItemNames, MessageDataItemName};
 use imap_codec::imap_types::flag::{Flag, FlagNameAttribute, StoreType};
 use imap_codec::imap_types::mailbox::Mailbox;
 use imap_codec::imap_types::response::{
@@ -52,6 +53,10 @@ pub struct FakeScript {
     pub corrupt_list_once: bool,
     /// Search results include a hit whose `FETCH` has no `INTERNALDATE`.
     pub missing_date: bool,
+    /// Inbox UID 2 has a `Message-ID` with double quotes inside it. iCloud writes such an
+    /// `ENVELOPE` without escaping them, so the line is not valid IMAP and the parser stops
+    /// at it. Only `ENVELOPE` carries it: a fetch of the headers or the body reads fine.
+    pub quoted_message_id: bool,
     /// The lower inbox UID on 3 Nov has a later clock time.
     pub later_clock: bool,
     /// Inbox UID 8 is a text attachment longer than 40,000 characters.
@@ -524,7 +529,10 @@ fn encode_reply(command: &Command<'_>, script: &FakeScript, selected: &str) -> V
         CommandBody::Search { .. } if selected == "INBOX" => search_reply(tag, &inbox_uids(script)),
         CommandBody::Search { .. } => search_reply(tag, &[]),
         CommandBody::Fetch { .. } if script.throttle_fetch => throttled(tag),
-        CommandBody::Fetch { .. } if selected == "INBOX" => fetch_inbox(tag, script),
+        CommandBody::Fetch {
+            macro_or_item_names,
+            ..
+        } if selected == "INBOX" => fetch_inbox(tag, script, Wanted::of(macro_or_item_names)),
         CommandBody::Move { uid: true, .. } if script.reject_uid_move => {
             tagged(Status::no(Some(tag.clone()), None, "no move").expect("no text"))
         }
@@ -658,7 +666,33 @@ fn search_reply(tag: &Tag<'_>, uids: &[u32]) -> Vec<u8> {
     bytes
 }
 
-fn fetch_inbox(tag: &Tag<'_>, script: &FakeScript) -> Vec<u8> {
+/// The parts of a message a `FETCH` asks for. The fake leaves out the rest, as a server does.
+#[derive(Clone, Copy)]
+struct Wanted {
+    envelope: bool,
+    body: bool,
+}
+
+impl Wanted {
+    fn of(items: &MacroOrMessageDataItemNames<'_>) -> Self {
+        let MacroOrMessageDataItemNames::MessageDataItemNames(names) = items else {
+            return Self {
+                envelope: true,
+                body: true,
+            };
+        };
+        Self {
+            envelope: names
+                .iter()
+                .any(|name| matches!(name, MessageDataItemName::Envelope)),
+            body: names
+                .iter()
+                .any(|name| matches!(name, MessageDataItemName::BodyExt { .. })),
+        }
+    }
+}
+
+fn fetch_inbox(tag: &Tag<'_>, script: &FakeScript, wanted: Wanted) -> Vec<u8> {
     let mut bytes = Vec::new();
     if script.corrupt_fetch {
         bytes.extend(b"* 1 FETCH !!!\r\n");
@@ -670,8 +704,13 @@ fn fetch_inbox(tag: &Tag<'_>, script: &FakeScript) -> Vec<u8> {
     } else {
         "00:00:00"
     };
+    let older_message_id = if script.quoted_message_id {
+        r#""<1.2.3.ab."user"@host>""#
+    } else {
+        "NIL"
+    };
     let older_head = format!(
-        r#"INTERNALDATE "03-Nov-2026 {older_clock} +0000" FLAGS (\Seen) ENVELOPE (NIL "older-same-day" (("Ada" NIL "ada" "icloud.com")) NIL NIL NIL NIL NIL NIL NIL)"#
+        r#"INTERNALDATE "03-Nov-2026 {older_clock} +0000" FLAGS (\Seen) ENVELOPE (NIL "older-same-day" (("Ada" NIL "ada" "icloud.com")) NIL NIL NIL NIL NIL NIL {older_message_id})"#
     );
     let mut messages = vec![
         (
@@ -680,20 +719,24 @@ fn fetch_inbox(tag: &Tag<'_>, script: &FakeScript) -> Vec<u8> {
                 .to_owned(),
             headed(
                 "text/html; charset=utf-8",
-                "Message-ID: <parent@example.com>\r\nReferences: <root@example.com>\r\n",
+                "Message-ID: <parent@example.com>\r\nReferences: <root@example.com>\r\nFrom: Ada <ada@icloud.com>\r\nSubject: newer\r\n",
                 b"<p>Hello <b>there</b></p>",
             ),
         ),
         (
             2,
             older_head,
-            single_part("text/plain; charset=utf-8", &long),
+            headed(
+                "text/plain; charset=utf-8",
+                "From: Ada <ada@icloud.com>\r\nSubject: older-same-day\r\n",
+                &long,
+            ),
         ),
         (
             50,
             r#"INTERNALDATE "01-Nov-2026 00:00:00 +0000" FLAGS (\Seen \Flagged) ENVELOPE (NIL "oldest" (("Ada" NIL "ada" "icloud.com")) NIL NIL NIL NIL NIL NIL NIL)"#
                 .to_owned(),
-            note_and_blob(),
+            note_and_blob("From: Ada <ada@icloud.com>\r\nSubject: oldest\r\n"),
         ),
         (
             7,
@@ -732,7 +775,7 @@ fn fetch_inbox(tag: &Tag<'_>, script: &FakeScript) -> Vec<u8> {
     }
     for (seq, (uid, head, body)) in messages.into_iter().enumerate() {
         let seq = u32::try_from(seq.saturating_add(1)).unwrap_or(1);
-        push_fetch(&mut bytes, seq, uid, &head, &body);
+        push_fetch(&mut bytes, seq, uid, &head, &body, wanted);
     }
     bytes.extend(tagged_ok(tag));
     bytes
@@ -814,13 +857,18 @@ fn long_note() -> Vec<u8> {
     bytes
 }
 
-fn push_fetch(out: &mut Vec<u8>, seq: u32, uid: u32, head: &str, body: &[u8]) {
-    let prefix = format!(
-        "* {seq} FETCH (UID {uid} {head} BODY[] {{{}}}\r\n",
-        body.len()
-    );
-    out.extend(prefix.as_bytes());
-    out.extend_from_slice(body);
+fn push_fetch(out: &mut Vec<u8>, seq: u32, uid: u32, head: &str, body: &[u8], wanted: Wanted) {
+    // Every head ends with its ENVELOPE.
+    let head = if wanted.envelope {
+        head
+    } else {
+        head.split(" ENVELOPE ").next().unwrap_or(head)
+    };
+    out.extend(format!("* {seq} FETCH (UID {uid} {head}").as_bytes());
+    if wanted.body {
+        out.extend(format!(" BODY[] {{{}}}\r\n", body.len()).as_bytes());
+        out.extend_from_slice(body);
+    }
     out.extend_from_slice(b")\r\n");
 }
 
@@ -834,8 +882,9 @@ fn headed(content_type: &str, headers: &str, body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn note_and_blob() -> Vec<u8> {
-    let mut bytes = b"MIME-Version: 1.0\r\n\
+fn note_and_blob(headers: &str) -> Vec<u8> {
+    let mut bytes = format!(
+        "{headers}MIME-Version: 1.0\r\n\
         Content-Type: multipart/mixed; boundary=\"b\"\r\n\
         \r\n\
         --b\r\n\
@@ -847,7 +896,8 @@ fn note_and_blob() -> Vec<u8> {
         Content-Type: application/octet-stream\r\n\
         Content-Disposition: attachment; filename=\"blob.bin\"\r\n\
         \r\n"
-        .to_vec();
+    )
+    .into_bytes();
     bytes.extend(std::iter::repeat_n(1_u8, 65_537));
     bytes.extend(b"\r\n--b--");
     bytes

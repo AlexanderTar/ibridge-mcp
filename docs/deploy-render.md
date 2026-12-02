@@ -13,7 +13,7 @@ Never print the Render API key, a Cloudflare token or an app-specific password. 
 - **Service.** Render workspace "Alexander's workspace" (`tea-dc648tmq1p3s73co58l0`, the personal login). Web service `ibridge` (`srv-dc64bop7lnhs73dvjhc0`), Docker runtime (`./Dockerfile`, context `.`), repository `AlexanderTar/ibridge-mcp`, branch `main`, region `oregon`, plan `starter`, one instance. Default URL `https://ibridge-ggoy.onrender.com`. These ids are not secrets.
 - **Disk.** `data` (`dsk-dc64bop7lnhs73dvjk00`), 1 GB, mounted at `/data`. The database, its `-wal` and `/data/backups` live there. There is no key file: see [security-model.md](security-model.md).
 - **Host.** `mcp.ibridge.fyi`, a subdomain: a `CNAME` to `ibridge-ggoy.onrender.com` in the `ibridge.fyi` Cloudflare zone, DNS-only (step 6). The apex `ibridge.fyi` is the product site (GitHub Pages) and is not pointed at Render.
-- **User.** The container runs as the image's `nonroot` user (uid 65532, group 1000). `/data` is `root:1000` and group-writable, so no root override is needed.
+- **User.** The container runs as the image's `nonroot` user (uid 65532, in group 1000). `/data` is `root:1000` and group-writable, so no root override is needed.
 - **Sign-in domains.** The Apple Services ID's return URL is `<public-url>/signin/apple/callback`, here `https://mcp.ibridge.fyi/signin/apple/callback`, and the Firebase project's authorized domains must include the server's host, `mcp.ibridge.fyi` (step 10).
 - **Stripe.** The live objects were created through the Stripe API, and the sandbox stage (step 11) was skipped by the owner's choice. The ids are in step 12.
 
@@ -69,10 +69,10 @@ Render's Docker command replaces the image's entrypoint, so it starts with the p
 
 ```sh
 KEY="$(awk '/^ *key:/ {print $2}' ~/.render/cli.yaml)"   # never echo it; if the file has another layout, use the dashboard
-curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "$KEY") https://api.render.com/v1/services/srv-dc64bop7lnhs73dvjhc0 | jq '{name, autoDeploy: .autoDeploy, trigger: .autoDeployTrigger, filter: .rootDir, ignored: .buildFilter.ignoredPaths, cmd: .serviceDetails.envSpecificDetails.dockerCommand}'
+curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "$KEY") https://api.render.com/v1/services/srv-dc64bop7lnhs73dvjhc0 | jq '{name, autoDeploy: .autoDeploy, trigger: .autoDeployTrigger, ignored: .buildFilter.ignoredPaths, cmd: .serviceDetails.envSpecificDetails.dockerCommand}'
 ```
 
-*Untested:* the `~/.render/cli.yaml` key layout and the `jq` field names above; the field names are the API's, but this exact one-liner was not run.
+Both commands were run read-only on 2026-12-02 and returned the values above.
 
 **The build filter.** The ignored paths mean a merge that changes only `docs/**`, `site/**` or Markdown files does not redeploy production. Any other changed file does, including a comment in the `Dockerfile` or in a Rust source file, which costs the deploy gap below. Keep documentation-only pull requests to `*.md` files.
 
@@ -98,7 +98,7 @@ The allowlist holds your address and the test Apple ID the datacenter check in s
 **How to set a variable.** Use the service's Environment tab in the dashboard: paste the value there, so it is not on a command line or in shell history. Render applies a changed variable with a new deploy (so the deploy gap applies). The Apple private key goes in from `~/.config/ibridge/AuthKey_2QKR8GY5WS.p8` (copy the file's contents: `pbcopy < ~/.config/ibridge/AuthKey_2QKR8GY5WS.p8`, then paste). To check what is set without showing values, list names only:
 
 ```sh
-curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "$KEY") https://api.render.com/v1/services/srv-dc64bop7lnhs73dvjhc0/env-vars | jq -r '.[].envVar.key'   # untested: names only, never print .value
+curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "$KEY") https://api.render.com/v1/services/srv-dc64bop7lnhs73dvjhc0/env-vars | jq -r '.[].envVar.key'   # names only, never print .value
 ```
 
 *Untested:* setting a variable through the API or CLI. This runbook does not use them for secrets, since a value would pass through a command line or shell history.
@@ -169,16 +169,7 @@ curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "$KEY") https://api.render.c
 
 The dashboard (the service's Disk tab) lists the same snapshots and restores one. Restoring a disk snapshot replaces the whole disk and is a deploy-sized interruption; *untested* on this service, so read Render's disk documentation (https://render.com/docs/disks) before the first real restore, and take a manual snapshot first.
 
-**Check an app snapshot.** Render SSH does not work with this image (see Operating), so read a snapshot through the one-off boot script described there: have it print `ls -l /data/backups` and `base64` of the newest file, then copy the output from the logs, decode it and check it opens, without signing in to anything:
-
-```sh
-base64 -d < ./check.b64 > ./check.db
-ls -l ./check.db                      # must match the size /data/backups shows
-sqlite3 -readonly ./check.db 'pragma integrity_check; pragma user_version;'
-rm ./check.db ./check.b64
-```
-
-`integrity_check` must print `ok` and `user_version` the current schema (4 on 2026-11-29). The file holds only sealed passwords. Delete the local copy once you have looked. Do not run `sqlite3` on a file that was not fully copied: `sqlite3` creates an empty database for a missing file and prints `ok` and `0`, which looks like a pass. Check the size first. *Untested:* the full backup-through-logs path on Render; the 2026-11-29 move copied the database in the other direction, as a base64 secret file imported once by the boot script.
+**Check an app snapshot.** Render SSH does not work with this image (see Operating), so look at the snapshots through the one-off boot script described there: have it print `ls -l /data/backups` and nothing else, then read the output in the logs. Expect up to seven `ibridge-<UTC time>.db` files, the newest less than a day old, each about the size of the live database. Do not have the script print a snapshot's contents (for example as `base64` to copy out through the logs): Render keeps deploy logs, so that would leave a full copy of the database, with every address, sealed password and lookup hash, in Render's log retention. The image has no `sqlite3`, so an integrity check of a snapshot happens only on a restore, where `/readyz` checks the schema. *Untested on Render:* the `ls -l` boot script.
 
 **Restore an app snapshot.** The database is forward-only: `/readyz` fails if a snapshot meets a different schema, so restore a snapshot taken by the same or an older build, and never one from a newer build than the one running. With the one-off boot script (Operating): stop nothing by hand, set the start command to the script, which copies `/data/backups/<name>` over `/data/ibridge.db` (remove any `-wal` and `-shm` files next to it first), then restore the start command. Writes since the snapshot are lost. *Untested on Render.*
 

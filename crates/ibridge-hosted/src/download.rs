@@ -175,7 +175,7 @@ async fn download<B: Backend>(
     .await;
     match fetched {
         Ok(attachment) => match attachment.bytes {
-            Some(bytes) => file(&attachment.info.content_type, &attachment.info.name, bytes),
+            Some(bytes) => file(&attachment.info.name, bytes),
             None => refusal(StatusCode::NOT_FOUND),
         },
         Err(CoreError::NotFound) => refusal(StatusCode::NOT_FOUND),
@@ -184,14 +184,15 @@ async fn download<B: Backend>(
 }
 
 /// The attachment as a download.
-fn file(content_type: &str, name: &str, bytes: Vec<u8>) -> Response {
+fn file(name: &str, bytes: Vec<u8>) -> Response {
     let mut response = bytes.into_response();
     let headers = response.headers_mut();
     private(headers);
+    // Always opaque: the route shares its origin with the sign-in pages, so the sender's
+    // declared type (text/html, image/svg+xml) is never trusted.
     headers.insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_str(&media_type(content_type))
-            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+        HeaderValue::from_static("application/octet-stream"),
     );
     if let Ok(value) = HeaderValue::from_str(&disposition(name)) {
         headers.insert(header::CONTENT_DISPOSITION, value);
@@ -206,22 +207,6 @@ fn file(content_type: &str, name: &str, bytes: Vec<u8>) -> Response {
         HeaderValue::from_static("default-src 'none'; sandbox"),
     );
     response
-}
-
-/// `type/subtype` of what the sender declared, or `application/octet-stream`. Parameters
-/// (a charset) are dropped: the file is saved, not shown.
-fn media_type(declared: &str) -> String {
-    let essence = declared.split(';').next().unwrap_or_default().trim();
-    let token = |part: &str| {
-        !part.is_empty()
-            && part
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&byte))
-    };
-    match essence.split_once('/') {
-        Some((kind, subtype)) if token(kind) && token(subtype) => essence.to_ascii_lowercase(),
-        _ => "application/octet-stream".to_owned(),
-    }
 }
 
 /// A `Content-Disposition: attachment` value whose file name cannot name a path, break the
@@ -590,7 +575,7 @@ mod tests {
             first.body == file_bytes(),
             "the bytes are the file's, exactly"
         );
-        assert_eq!(header_text(&first, "content-type"), "application/zip");
+        assert_eq!(header_text(&first, "content-type"), "application/octet-stream");
         assert_eq!(
             header_text(&first, "content-length"),
             file_bytes().len().to_string()
@@ -744,10 +729,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_content_type_is_only_ever_a_plain_type_and_subtype() {
+    async fn a_download_is_always_sent_as_an_opaque_file() {
+        // Served from the same origin as the sign-in pages, so the sender's declared type
+        // (text/html, image/svg+xml) never reaches the browser.
         for (declared, sent) in [
-            ("TEXT/Html; charset=utf-8", "text/html"),
-            ("application/vnd.ms-excel", "application/vnd.ms-excel"),
+            ("TEXT/Html; charset=utf-8", "application/octet-stream"),
+            ("image/svg+xml", "application/octet-stream"),
+            ("application/pdf", "application/octet-stream"),
             ("text/html\r\nX-Evil: 1", "application/octet-stream"),
             ("not a type", "application/octet-stream"),
             ("", "application/octet-stream"),

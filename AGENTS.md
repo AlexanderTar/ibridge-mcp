@@ -58,6 +58,10 @@ Tests never reach Apple, Firebase or Stripe: `identity/fakes.rs` (`FakeApple`, `
 
 The product is "iBridge" in README and docs prose; lowercase `ibridge` is only for identifiers (the binary and its commands, crates, environment variables, domains and paths), in backticks. The hosted connector is `https://mcp.ibridge.fyi/mcp`, and `https://ibridge.fyi` is the product site with no server routes, static files in `site/public` published by GitHub Pages (`site/README.md`). The README mentions Reminders only in its `## Reminders` section, which states the limit. `cargo xtask check-docs` (also a test in the default nextest run) checks all of this over README.md, CONTRIBUTING.md, SECURITY.md and `docs/*.md`.
 
+## IMAP pool
+
+Never put an IMAP session back in the pool after a reply the parser rejected or a `Network` error: async-imap ends the stream for good, and `Session::noop()` still returns `Ok`. End every leased call with `lease.settle(result)`, run commands with `lease.run`, and never print the parse error text (it holds mail content). See "IMAP pool" in `docs/local-development.md`.
+
 ## Platform code
 
 All `cfg(target_os)` code lives under a `platform/` module path.

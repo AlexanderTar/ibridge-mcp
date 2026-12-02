@@ -20,7 +20,7 @@ pub struct SearchPage {
     pub warnings: u32,
 }
 
-use super::pool::{Connect, ImapPool, map_command, run_checked};
+use super::pool::{Connect, ImapPool, map_command};
 
 const DEFAULT_LIMIT: u32 = 25;
 const MAX_LIMIT: u32 = 100;
@@ -35,8 +35,7 @@ impl<C: Connect> ImapPool<C> {
         let path = mailbox_path(self, query).await?;
         let mut lease = self.checkout().await?;
         let searched = search_with(&mut lease, query, &path).await;
-        lease.release();
-        searched
+        lease.settle(searched)
     }
 }
 
@@ -77,12 +76,13 @@ async fn search_with<C: Connect>(
     let validity = UidValidity::try_from(validity)
         .map_err(|_| CoreError::Protocol("imap command failed".to_owned()))?;
     let mut uids = Vec::new();
-    let searched = run_checked(session, &format!("UID SEARCH {criteria}"), |response| {
-        if let Response::MailboxData(MailboxDatum::Search(ids)) = response {
-            uids.extend(ids.iter().copied());
-        }
-    })
-    .await?;
+    let searched = lease
+        .run(&format!("UID SEARCH {criteria}"), |response| {
+            if let Response::MailboxData(MailboxDatum::Search(ids)) = response {
+                uids.extend(ids.iter().copied());
+            }
+        })
+        .await?;
     let mut warnings = u32::from(searched.unparsed);
     if searched.unparsed || uids.is_empty() {
         return Ok(SearchPage {
@@ -93,23 +93,23 @@ async fn search_with<C: Connect>(
     }
     // ponytail: one UID FETCH for every search hit; chunk the set if a mailbox's search line exceeds the server command limit.
     let mut hits = Vec::new();
-    let meta = run_checked(
-        session,
-        &format!(
-            "UID FETCH {} (UID INTERNALDATE FLAGS ENVELOPE)",
-            uid_list(&uids)
-        ),
-        |response| {
-            let Response::Fetch(_, attributes) = response else {
-                return;
-            };
-            match hit_from(attributes) {
-                Some(hit) => hits.push(hit),
-                None => warnings = warnings.saturating_add(skip_warnings(attributes)),
-            }
-        },
-    )
-    .await?;
+    let meta = lease
+        .run(
+            &format!(
+                "UID FETCH {} (UID INTERNALDATE FLAGS ENVELOPE)",
+                uid_list(&uids)
+            ),
+            |response| {
+                let Response::Fetch(_, attributes) = response else {
+                    return;
+                };
+                match hit_from(attributes) {
+                    Some(hit) => hits.push(hit),
+                    None => warnings = warnings.saturating_add(skip_warnings(attributes)),
+                }
+            },
+        )
+        .await?;
     if meta.unparsed {
         warnings = warnings.saturating_add(1);
     }
@@ -124,16 +124,16 @@ async fn search_with<C: Connect>(
     }
     let page_uids: Vec<u32> = hits[start..end].iter().map(|hit| hit.uid).collect();
     let mut bodies = HashMap::new();
-    let bodies_reply = run_checked(
-        session,
-        &format!("UID FETCH {} (BODY.PEEK[])", uid_list(&page_uids)),
-        |response| {
-            if let Some((uid, body)) = body_of(response) {
-                bodies.insert(uid, body);
-            }
-        },
-    )
-    .await?;
+    let bodies_reply = lease
+        .run(
+            &format!("UID FETCH {} (BODY.PEEK[])", uid_list(&page_uids)),
+            |response| {
+                if let Some((uid, body)) = body_of(response) {
+                    bodies.insert(uid, body);
+                }
+            },
+        )
+        .await?;
     if bodies_reply.unparsed {
         warnings = warnings.saturating_add(1);
     }

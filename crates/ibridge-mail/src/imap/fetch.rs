@@ -5,7 +5,7 @@
 use async_imap::imap_proto::{AttributeValue, Response};
 use ibridge_core::{Attachment, CoreError, Message, MessageId, Unsubscribe};
 
-use super::pool::{Connect, ImapPool, Lease, map_command, run_checked};
+use super::pool::{Connect, ImapPool, Lease, map_command};
 use crate::mime;
 
 /// A message body window. `next_offset` is the scalar offset of the unread tail.
@@ -126,8 +126,7 @@ impl<C: Connect> ImapPool<C> {
 async fn load_body<C: Connect>(pool: &ImapPool<C>, id: &MessageId) -> Result<Vec<u8>, CoreError> {
     let mut lease = pool.checkout().await?;
     let loaded = fetch_body(&mut lease, id).await;
-    lease.release();
-    loaded
+    lease.settle(loaded)
 }
 
 async fn fetch_body<C: Connect>(
@@ -148,34 +147,34 @@ async fn fetch_body<C: Connect>(
         return Err(CoreError::NotFound);
     }
     let mut body = None;
-    let reply = run_checked(
-        session,
-        &format!("UID FETCH {} (BODY.PEEK[])", id.uid.get()),
-        |response| {
-            let Response::Fetch(_, attributes) = response else {
-                return;
-            };
-            let uid = attributes.iter().find_map(|attribute| match attribute {
-                AttributeValue::Uid(uid) => Some(*uid),
-                _ => None,
-            });
-            let bytes = attributes.iter().find_map(|attribute| match attribute {
-                AttributeValue::BodySection {
-                    section: None,
-                    data: Some(data),
-                    ..
+    let reply = lease
+        .run(
+            &format!("UID FETCH {} (BODY.PEEK[])", id.uid.get()),
+            |response| {
+                let Response::Fetch(_, attributes) = response else {
+                    return;
+                };
+                let uid = attributes.iter().find_map(|attribute| match attribute {
+                    AttributeValue::Uid(uid) => Some(*uid),
+                    _ => None,
+                });
+                let bytes = attributes.iter().find_map(|attribute| match attribute {
+                    AttributeValue::BodySection {
+                        section: None,
+                        data: Some(data),
+                        ..
+                    }
+                    | AttributeValue::Rfc822(Some(data)) => Some(data.as_ref()),
+                    _ => None,
+                });
+                if uid == Some(id.uid.get())
+                    && let Some(bytes) = bytes
+                {
+                    body = Some(bytes.to_vec());
                 }
-                | AttributeValue::Rfc822(Some(data)) => Some(data.as_ref()),
-                _ => None,
-            });
-            if uid == Some(id.uid.get())
-                && let Some(bytes) = bytes
-            {
-                body = Some(bytes.to_vec());
-            }
-        },
-    )
-    .await?;
+            },
+        )
+        .await?;
     if reply.unparsed && body.is_none() {
         return Err(CoreError::Protocol("imap command failed".to_owned()));
     }

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Mail no longer fails for an account after one search runs into a message the IMAP reader cannot parse. The connection that hit it was kept in the pool although its stream had ended, so every later mail call failed at once with an internal error until the server restarted. The pool now drops such a connection, and a network failure drops it too. It also checks an idle connection with a `NOOP` it reads to the end, because the library's own `noop()` passes on a dead stream. The search that ran into the bad message still skips it, counted in `warnings`.
+
 ## [1.1.0] - 2026-11-30
 
 ### Added

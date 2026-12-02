@@ -6,7 +6,7 @@ use async_imap::imap_proto::{MailboxDatum, Response};
 use async_imap::types::NameAttribute;
 use ibridge_core::{CoreError, Mailbox, MailboxPath, MailboxRole};
 
-use super::pool::{Connect, ImapPool, map_command, run_checked};
+use super::pool::{Connect, ImapPool, map_command};
 
 /// One mailbox, including whether its role came from a SPECIAL-USE attribute.
 pub(crate) struct ListedMailbox {
@@ -40,35 +40,35 @@ impl<C: Connect> ImapPool<C> {
     pub(crate) async fn listed(&self) -> Result<Vec<ListedMailbox>, CoreError> {
         let mut lease = self.checkout().await?;
         let listed = list_with(&mut lease).await;
-        lease.release();
-        listed
+        lease.settle(listed)
     }
 }
 
 async fn list_with<C: Connect>(
     lease: &mut super::pool::Lease<'_, C>,
 ) -> Result<Vec<ListedMailbox>, CoreError> {
-    let Some(session) = lease.session_mut() else {
-        return Err(CoreError::Network);
-    };
     let mut found = Vec::new();
-    let reply = run_checked(session, "LIST \"\" *", |response| {
-        let Response::MailboxData(MailboxDatum::List(data)) = response else {
-            return;
-        };
-        if unselectable(&data.name_attributes) {
-            return;
-        }
-        let Ok(path) = MailboxPath::try_from(data.name.as_ref()) else {
-            return;
-        };
-        let (role, special_use) = role_of(data.name.as_ref(), &data.name_attributes);
-        found.push((path, role, special_use));
-    })
-    .await?;
+    let reply = lease
+        .run("LIST \"\" *", |response| {
+            let Response::MailboxData(MailboxDatum::List(data)) = response else {
+                return;
+            };
+            if unselectable(&data.name_attributes) {
+                return;
+            }
+            let Ok(path) = MailboxPath::try_from(data.name.as_ref()) else {
+                return;
+            };
+            let (role, special_use) = role_of(data.name.as_ref(), &data.name_attributes);
+            found.push((path, role, special_use));
+        })
+        .await?;
     if reply.unparsed {
         return Err(CoreError::Protocol("imap command failed".to_owned()));
     }
+    let Some(session) = lease.session_mut() else {
+        return Err(CoreError::Network);
+    };
     let mut mailboxes = Vec::with_capacity(found.len());
     for (path, role, special_use) in found {
         let status = session.status(path.as_str(), "(MESSAGES UNSEEN)").await;

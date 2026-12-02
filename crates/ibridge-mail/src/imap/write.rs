@@ -7,7 +7,7 @@ use async_imap::imap_proto::{RequestId, Response, ResponseCode};
 use ibridge_core::{CoreError, FlagChange, MailboxPath, MailboxRole, MessageId, Uid, UidValidity};
 use tokio::io::AsyncWriteExt;
 
-use super::pool::{Connect, ImapPool, done_status, map_command, run_checked};
+use super::pool::{Connect, ImapPool, done_status, map_command};
 
 impl<C: Connect> ImapPool<C> {
     /// Appends `bytes` to the mailbox with `role`.
@@ -27,8 +27,7 @@ impl<C: Connect> ImapPool<C> {
         let path = path_for_role(self, role).await?;
         let mut lease = self.checkout().await?;
         let appended = append_on(&mut lease, path.as_str(), flags, bytes).await;
-        lease.release();
-        appended
+        lease.settle(appended)
     }
 
     /// Moves `id` into `destination`. `UID MOVE` is tried first. A rejection falls
@@ -45,8 +44,7 @@ impl<C: Connect> ImapPool<C> {
     ) -> Result<(), CoreError> {
         let mut lease = self.checkout().await?;
         let moved = move_on(&mut lease, id, destination).await;
-        lease.release();
-        moved
+        lease.settle(moved)
     }
 
     /// Moves `id` to the mailbox with `role`.
@@ -75,8 +73,7 @@ impl<C: Connect> ImapPool<C> {
     ) -> Result<(), CoreError> {
         let mut lease = self.checkout().await?;
         let stored = store_on(&mut lease, id, flags).await;
-        lease.release();
-        stored
+        lease.settle(stored)
     }
 }
 
@@ -218,21 +215,21 @@ async fn move_on<C: Connect>(
     select_mailbox(session, id).await?;
     let dest = quote_mailbox(destination.as_str())?;
     let uid = id.uid.get();
-    let moved = run_checked(session, &format!("UID MOVE {uid} {dest}"), |_| {}).await;
+    let moved = lease.run(&format!("UID MOVE {uid} {dest}"), |_| {}).await;
     if moved.is_ok() {
         return Ok(());
     }
     if !matches!(moved, Err(CoreError::Protocol(_))) {
         return moved.map(|_| ());
     }
-    run_checked(session, &format!("UID COPY {uid} {dest}"), |_| {}).await?;
-    run_checked(
-        session,
-        &format!("UID STORE {uid} +FLAGS.SILENT (\\Deleted)"),
-        |_| {},
-    )
-    .await?;
-    run_checked(session, &format!("UID EXPUNGE {uid}"), |_| {}).await?;
+    lease.run(&format!("UID COPY {uid} {dest}"), |_| {}).await?;
+    lease
+        .run(
+            &format!("UID STORE {uid} +FLAGS.SILENT (\\Deleted)"),
+            |_| {},
+        )
+        .await?;
+    lease.run(&format!("UID EXPUNGE {uid}"), |_| {}).await?;
     Ok(())
 }
 
@@ -251,7 +248,7 @@ async fn store_on<C: Connect>(
     select_mailbox(session, id).await?;
     let uid = id.uid.get();
     for op in ops {
-        run_checked(session, &format!("UID STORE {uid} {op}"), |_| {}).await?;
+        lease.run(&format!("UID STORE {uid} {op}"), |_| {}).await?;
     }
     Ok(())
 }

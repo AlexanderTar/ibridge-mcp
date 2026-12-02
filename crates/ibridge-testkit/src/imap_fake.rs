@@ -109,6 +109,9 @@ pub struct FakeScript {
     /// The server closes the connection when this command (`SEARCH`, `FETCH`, ...) arrives,
     /// without answering it.
     pub drop_on: Option<&'static str>,
+    /// The server reads this command (`APPEND`, `SEARCH`, ...) and then never answers it, and
+    /// keeps the connection open. The command is recorded in [`FakeImap::commands`] first.
+    pub stall_on: Option<&'static str>,
 }
 
 /// The text of a refusal from [`FakeScript::refuse`]. A client must never pass it on.
@@ -296,6 +299,9 @@ async fn serve(
                     &mut next_uid,
                     &observed,
                 );
+                if script.stall_on == Some(command.name()) {
+                    std::future::pending::<()>().await;
+                }
                 buf.drain(..consumed);
                 Some(reply)
             }

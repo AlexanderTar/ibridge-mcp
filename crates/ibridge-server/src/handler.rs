@@ -38,7 +38,8 @@ use crate::save::{safe_name, save_unique};
 const MAX_IN_FLIGHT: usize = 4;
 const DEFAULT_LIMIT: u32 = 25;
 const MAX_LIMIT: u32 = 100;
-const SENT_COPY_WARNING: &str = "sent, but the copy was not saved to Sent Messages";
+const SENT_COPY_WARNING: &str =
+    "sent, but the copy may not have been saved to Sent Messages; do not send it again";
 const LINK_ONLY_NOTE: &str = "The sender offers only a web link and does not support one-click unsubscribe, so nothing was sent. The link is as the sender wrote it; open it in a browser to unsubscribe.";
 const MAILTO_NOT_SENT: &str = "The sender also offers an unsubscribe email; it was not sent automatically. To send it, call mail_unsubscribe again with `\"method\": \"mailto\"`.";
 const NO_OTHER_ROUTE: &str =

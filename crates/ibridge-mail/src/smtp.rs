@@ -31,6 +31,12 @@ const SEND_DEADLINE: Duration = Duration::from_secs(45);
 /// answering.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How long saving the copy in Sent Messages may take after SMTP accepted the message. The
+/// copy is a courtesy: the message is already delivered, so a stalled IMAP append must not
+/// hold the call until the client gives up on a delivered send and sends it again. With the
+/// deadline and [`QUIT_TIMEOUT`] the whole send stays under 60 seconds.
+pub(crate) const SENT_APPEND_TIMEOUT: Duration = Duration::from_secs(8);
+
 /// A message handed to SMTP.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutgoingMail {

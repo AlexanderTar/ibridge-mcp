@@ -356,7 +356,7 @@ async fn e2e_unsubscribe_reports_the_email_it_sent() {
     assert_eq!(out["id"], serde_json::Value::Null);
     assert_eq!(
         out["warning"].as_str(),
-        Some("sent, but the copy was not saved to Sent Messages"),
+        Some("sent, but the copy may not have been saved to Sent Messages; do not send it again"),
         "a failed Sent copy is a warning on a sent email, got {out}"
     );
 }

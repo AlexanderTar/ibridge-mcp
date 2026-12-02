@@ -368,29 +368,32 @@ fn quote_atom(value: &str) -> Result<(String, bool), CoreError> {
     Ok((format!("\"{escaped}\""), false))
 }
 
-fn imap_date(iso: &str) -> Result<String, CoreError> {
-    let mut parts = iso.split('-');
-    let year = parts.next();
-    let month = parts.next();
-    let day = parts.next();
-    let (Some(year), Some(month), Some(day)) = (year, month, day) else {
-        return Err(CoreError::InvalidInput(
-            "search date must be YYYY-MM-DD".to_owned(),
-        ));
+const BAD_DATE: &str = "search date must be YYYY-MM-DD or an RFC 3339 timestamp";
+
+/// An IMAP `date` from `YYYY-MM-DD` or an RFC 3339 timestamp. The date is the one written,
+/// so a clock time or an offset never moves it to another day.
+fn imap_date(value: &str) -> Result<String, CoreError> {
+    let bad = || CoreError::InvalidInput(BAD_DATE.to_owned());
+    let (date, time) = match value.split_once(['T', 't', ' ']) {
+        Some((date, time)) => (date, Some(time)),
+        None => (value, None),
     };
-    if parts.next().is_some() || year.len() != 4 || month.len() != 2 || day.len() != 2 {
-        return Err(CoreError::InvalidInput(
-            "search date must be YYYY-MM-DD".to_owned(),
-        ));
+    if time.is_some_and(|time| !rfc3339_time(time)) {
+        return Err(bad());
     }
-    let day_num: u32 = day
-        .parse()
-        .map_err(|_| CoreError::InvalidInput("search date must be YYYY-MM-DD".to_owned()))?;
-    if !(1..=31).contains(&day_num) || year.bytes().any(|byte| !byte.is_ascii_digit()) {
-        return Err(CoreError::InvalidInput(
-            "search date must be YYYY-MM-DD".to_owned(),
-        ));
+    let mut parts = date.split('-');
+    let (Some(year), Some(month), Some(day), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(bad());
+    };
+    let digits = |text: &str, len: usize| {
+        text.len() == len && text.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    if !digits(year, 4) || !digits(month, 2) || !digits(day, 2) {
+        return Err(bad());
     }
+    let day_num: u32 = day.parse().map_err(|_| bad())?;
     let month_name = match month {
         "01" => "Jan",
         "02" => "Feb",
@@ -404,13 +407,55 @@ fn imap_date(iso: &str) -> Result<String, CoreError> {
         "10" => "Oct",
         "11" => "Nov",
         "12" => "Dec",
-        _ => {
-            return Err(CoreError::InvalidInput(
-                "search date must be YYYY-MM-DD".to_owned(),
-            ));
-        }
+        _ => return Err(bad()),
     };
+    if !(1..=31).contains(&day_num) {
+        return Err(bad());
+    }
     Ok(format!("{day_num}-{month_name}-{year}"))
+}
+
+/// Two ASCII digits at `at`, as a number.
+fn two_digits(bytes: &[u8], at: usize) -> Option<u32> {
+    let pair = bytes.get(at..at + 2)?;
+    pair.iter()
+        .all(u8::is_ascii_digit)
+        .then(|| u32::from(pair[0] - b'0') * 10 + u32::from(pair[1] - b'0'))
+}
+
+/// The part of an RFC 3339 timestamp after the date: `HH:MM:SS`, an optional fraction of a
+/// second, and `Z` or a `+HH:MM` / `-HH:MM` offset.
+fn rfc3339_time(time: &str) -> bool {
+    let bytes = time.as_bytes();
+    let clock = two_digits(bytes, 0).is_some_and(|hour| hour < 24)
+        && bytes.get(2) == Some(&b':')
+        && two_digits(bytes, 3).is_some_and(|minute| minute < 60)
+        && bytes.get(5) == Some(&b':')
+        && two_digits(bytes, 6).is_some_and(|second| second <= 60);
+    if !clock {
+        return false;
+    }
+    let mut rest = &bytes[8..];
+    if let [b'.', fraction @ ..] = rest {
+        let digits = fraction
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        if digits == 0 {
+            return false;
+        }
+        rest = &fraction[digits..];
+    }
+    match rest {
+        [b'Z' | b'z'] => true,
+        [b'+' | b'-', offset @ ..] => {
+            offset.len() == 5
+                && offset[2] == b':'
+                && two_digits(offset, 0).is_some_and(|hours| hours < 24)
+                && two_digits(offset, 3).is_some_and(|minutes| minutes < 60)
+        }
+        _ => false,
+    }
 }
 
 fn flag_names<'a>(attributes: &'a [AttributeValue<'a>]) -> Vec<&'a str> {
@@ -599,6 +644,73 @@ mod tests {
             lines.iter().any(|line| line.contains("INBOX")),
             "search selects the requested mailbox, commands {lines:?}"
         );
+    }
+
+    /// `since` and `before` take `YYYY-MM-DD` or an RFC 3339 timestamp, and use the date as
+    /// the caller wrote it, whatever the clock time or offset.
+    #[tokio::test]
+    async fn search_dates_accept_a_day_or_an_rfc_3339_timestamp() {
+        let inbox = MailboxPath::try_from("INBOX").expect("inbox");
+        let accepted = [
+            ("2026-11-01", "1-Nov-2026"),
+            ("2026-11-01T00:00:00Z", "1-Nov-2026"),
+            ("2026-11-01T23:59:59-05:00", "1-Nov-2026"),
+            ("2026-12-31T23:30:00.250+14:00", "31-Dec-2026"),
+            ("2026-11-09t07:05:00z", "9-Nov-2026"),
+            ("2026-11-09 07:05:00Z", "9-Nov-2026"),
+        ];
+        let rejected = [
+            "",
+            "yesterday",
+            "2026-11-01T",
+            "2026-11-01T00:00:00",
+            "2026-11-01T00:00Z",
+            "2026-11-01T24:00:00Z",
+            "2026-11-01T00:60:00Z",
+            "2026-11-01T00:00:00+25:00",
+            "2026-11-01T00:00:00Zjunk",
+            "2026-13-01T00:00:00Z",
+            "2026-11-32T00:00:00Z",
+            "2026-11-1T00:00:00Z",
+            "20261101T000000Z",
+        ];
+        let mut failures = Vec::new();
+        for (given, expected) in accepted {
+            for (keyword, since, before) in
+                [("SINCE", Some(given), None), ("BEFORE", None, Some(given))]
+            {
+                let (fake, pooled) = pool(FakeScript::default());
+                let searched = pooled
+                    .search(&MailSearch {
+                        mailbox: Some(inbox.clone()),
+                        since: since.map(str::to_owned),
+                        before: before.map(str::to_owned),
+                        ..query()
+                    })
+                    .await;
+                let wanted = format!("{keyword} {expected}");
+                let sent = fake.lines().iter().any(|line| line.contains(&wanted));
+                if searched.is_err() || !sent {
+                    failures.push(format!(
+                        "{given} as {keyword}: {searched:?}; sent {wanted:?}: {sent}"
+                    ));
+                }
+            }
+        }
+        for given in rejected {
+            let (_fake, pooled) = pool(FakeScript::default());
+            let searched = pooled
+                .search(&MailSearch {
+                    mailbox: Some(inbox.clone()),
+                    since: Some(given.to_owned()),
+                    ..query()
+                })
+                .await;
+            if !matches!(searched, Err(CoreError::InvalidInput(_))) {
+                failures.push(format!("{given:?} must be invalid input, got {searched:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[tokio::test]

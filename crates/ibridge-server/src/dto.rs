@@ -33,10 +33,12 @@ pub struct SearchParams {
     /// Body or subject contains this text.
     #[serde(default)]
     pub text: Option<String>,
-    /// Messages on or after this date.
+    /// Messages on or after this date: `YYYY-MM-DD`, or an RFC 3339 timestamp such as
+    /// `2026-11-01T00:00:00Z`, whose date is used as written.
     #[serde(default)]
     pub since: Option<String>,
-    /// Messages before this date.
+    /// Messages before this date: `YYYY-MM-DD`, or an RFC 3339 timestamp such as
+    /// `2026-11-01T00:00:00Z`, whose date is used as written.
     #[serde(default)]
     pub before: Option<String>,
     /// When set, only unseen messages.

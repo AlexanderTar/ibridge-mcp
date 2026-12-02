@@ -514,7 +514,7 @@ expression: tools
       "properties": {
         "before": {
           "default": null,
-          "description": "Messages before this date.",
+          "description": "Messages before this date: `YYYY-MM-DD`, or an RFC 3339 timestamp such as\n`2026-11-01T00:00:00Z`, whose date is used as written.",
           "type": [
             "string",
             "null"
@@ -569,7 +569,7 @@ expression: tools
         },
         "since": {
           "default": null,
-          "description": "Messages on or after this date.",
+          "description": "Messages on or after this date: `YYYY-MM-DD`, or an RFC 3339 timestamp such as\n`2026-11-01T00:00:00Z`, whose date is used as written.",
           "type": [
             "string",
             "null"

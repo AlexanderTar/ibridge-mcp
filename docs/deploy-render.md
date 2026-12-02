@@ -134,7 +134,7 @@ curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "$KEY") "https://api.render.
 render logs --resources "$JOB" --start "$T0" --end "$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o text --confirm
 ```
 
-`KEY` is read as in step 3. A pass prints `ok: smtp.mail.me.com:587 answered, offered STARTTLS and presented a valid certificate. No credentials were sent.` and the job ends `succeeded`. A failure prints `smtp-check failed: <class> (...)`, ends `failed`, and the classes are in [self-host.md](self-host.md#outbound-smtp); `timed_out` is what a host that silently drops port 587 looks like. If it fails, do not open or keep sign-ups open: sends fail from this host. The job mechanism was proven on 2026-12-02 with `ibridge --version` (201 on creation, then `succeeded`); *untested:* the `smtp-check` command on Render, because the image running there predates it. Run it once as the first check after the deploy that ships it, and record the date here.
+`KEY` is read as in step 3. A pass prints `ok: smtp.mail.me.com:587 answered, offered STARTTLS and presented a valid certificate. No credentials were sent.` and the job ends `succeeded`. A failure prints `smtp-check failed: <class> (...)`, ends `failed`, and the classes are in [self-host.md](self-host.md#outbound-smtp); `timed_out` is what a host that silently drops port 587 looks like. If it fails, do not open or keep sign-ups open: sends fail from this host. The job mechanism was proven on 2026-12-02 with `ibridge --version` (201 on creation, then `succeeded`). The first `smtp-check` job ran on 2026-12-02 at 13:02 UTC against the deploy of `6434d1a`: it ended `succeeded` and printed the `ok` line.
 
 ## 6. DNS for mcp.ibridge.fyi
 

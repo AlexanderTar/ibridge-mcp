@@ -464,7 +464,7 @@ pub(crate) mod tests {
 
     /// Where the capture server drops the connection or refuses, if anywhere.
     #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Fault {
+    pub(crate) enum Fault {
         None,
         /// Closes the connection after the `EHLO` reply, before `AUTH`.
         DropAfterEhlo,
@@ -505,7 +505,7 @@ pub(crate) mod tests {
             Self::start_with(0, AuthReply::Reject).await
         }
 
-        async fn start_faulty(fault: Fault) -> Self {
+        pub(crate) async fn start_faulty(fault: Fault) -> Self {
             Self::start_with_fault(0, AuthReply::Accept, fault).await
         }
 

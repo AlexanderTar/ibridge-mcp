@@ -1,6 +1,6 @@
 # Deploying the public instance on Railway
 
-This is the runbook for the public instance at `https://mcp.ibridge.fyi`, the hosted connector (`https://mcp.ibridge.fyi/mcp`). The product site `https://ibridge.fyi` is a separate site with its own `/privacy` and `/terms`, and this server does not serve it. It is static files in `site/public`, published with GitHub Pages (`.github/workflows/pages.yml`, see `site/README.md`). Every step that changes something comes after the account checks in step 1. Do not skip them: this machine's Railway CLI is logged in to a different (work) account, and `vercel` may default to another scope.
+This is the runbook for the public instance at `https://mcp.ibridge.fyi`, the hosted connector (`https://mcp.ibridge.fyi/mcp`). The product site `https://ibridge.fyi` is a separate site with its own `/privacy` and `/terms`, and this server does not serve it. It is static files in `site/public`, published with GitHub Pages (`.github/workflows/pages.yml`, see `site/README.md`). Every step that changes something comes after the account checks in step 1. Do not skip them: this machine's Railway CLI is logged in to a different (work) account, and the Cloudflare token must be the personal one, not a work one.
 
 Never print the Railway token or an app-specific password. Do not paste either into a command line, a log, an issue or a commit. Steps that read a secret say how to do it without echoing it.
 
@@ -11,7 +11,7 @@ The Railway commands below were checked against `railway` 5.62.1's `--help`. The
 What it settled, and where each point is used below:
 
 - **Where it runs.** Railway project `e20f91a4-970a-483e-86af-f10d5107b4d9`, service `ibridge`, environment `production`, deployed from commit `9c1e17a`. These ids are not secrets.
-- **Host.** `mcp.ibridge.fyi`, a subdomain: a `CNAME` to `dymkwjd1.up.railway.app` and a `_railway-verify.mcp` `TXT` record, both on Vercel DNS (step 6). The apex `ibridge.fyi` is the product site (GitHub Pages) and is not pointed at Railway.
+- **Host.** `mcp.ibridge.fyi`, a subdomain: a `CNAME` to `dymkwjd1.up.railway.app` and a `_railway-verify.mcp` `TXT` record, both in the `ibridge.fyi` Cloudflare zone, DNS-only (step 6). The apex `ibridge.fyi` is the product site (GitHub Pages) and is not pointed at Railway.
 - **Start command.** Railway's start command replaces the image's entrypoint, so it starts with the program, `ibridge serve ...`, not `serve ...` (step 5).
 - **Sign-in domains.** The Apple Services ID's return URL is `<public-url>/signin/apple/callback`, here `https://mcp.ibridge.fyi/signin/apple/callback`, and the Firebase project's authorized domains must include the server's host, `mcp.ibridge.fyi` (step 10).
 - **Stripe.** The live objects were created through the Stripe API, and the sandbox stage (step 11) was skipped by the owner's choice. The ids are in step 12.
@@ -28,15 +28,13 @@ RAILWAY_API_TOKEN="$(cat ~/.config/railway-personal/token)" railway whoami --jso
 
 The address must be the personal account's. If it prints anything else, or `Unauthorized`, stop. Check it again at the start of every new shell, and again before any step that changes something. The variable is `RAILWAY_API_TOKEN` (an account or workspace token), not `RAILWAY_TOKEN` (a project token, which `whoami` rejects). Never run `railway login` for this work, and never `export` the token into a shell you keep.
 
-**Vercel.** `ibridge.fyi` must be in the scope you are about to change:
+**Cloudflare.** DNS for `ibridge.fyi` is in a Cloudflare zone on the personal account; the domain is registered at Vercel, whose nameservers point at Cloudflare. Load the personal token (`set -a; . ~/.personal/cloudflare.env; set +a`, never printed) and check that the zone is there and active:
 
 ```sh
-vercel whoami
-vercel teams ls
-vercel domains inspect ibridge.fyi
+curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/zones?name=ibridge.fyi" | jq -r '.result[0] | .id + " " + .status'
 ```
 
-`domains inspect` must say `Domain ibridge.fyi found under <scope>`, and `<scope>` must be one `vercel teams ls` lists for the signed-in user. Pass that scope as `--scope <scope>` on every later `vercel` command. Stop if the domain is not found or the scope is not yours.
+It must print one zone id and `active`. Stop if it prints nothing, or if the token belongs to any other account.
 
 ## 2. Pick the commit
 
@@ -128,12 +126,11 @@ An allowlist limits sign-in even with `--multi-tenant`, so the closed instance a
 RAILWAY_API_TOKEN="$(cat ~/.config/railway-personal/token)" railway domain mcp.ibridge.fyi --project <project id> --environment production --service ibridge --port 8080
 ```
 
-This prints the DNS records Railway wants: a CNAME target (for the first deploy, `dymkwjd1.up.railway.app`) and a `_railway-verify` TXT record. `mcp` is a subdomain, so the records are a plain `CNAME` named `mcp` and a TXT record named `_railway-verify.mcp`. Re-run step 1's `vercel` checks, then add exactly those records on the `ibridge.fyi` zone in Vercel DNS, with the scope from step 1:
+This prints the DNS records Railway wants: a CNAME target (for the first deploy, `dymkwjd1.up.railway.app`) and a `_railway-verify` TXT record. `mcp` is a subdomain, so the records are a plain `CNAME` named `mcp` and a TXT record named `_railway-verify.mcp`. Re-run step 1's Cloudflare check, then add exactly those records in the `ibridge.fyi` zone with `proxied` set to `false` (DNS-only). Railway issues its own certificate and must see its own address, so never turn on the Cloudflare proxy for these two records:
 
 ```sh
-vercel dns ls ibridge.fyi --scope <scope>
-vercel dns add ibridge.fyi mcp CNAME <railway target> --scope <scope>
-vercel dns add ibridge.fyi _railway-verify.mcp TXT '<value Railway printed>' --scope <scope>
+curl -fsS -X POST -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' "https://api.cloudflare.com/client/v4/zones/<zone id>/dns_records" --data '{"type":"CNAME","name":"mcp","content":"<railway target>","proxied":false}'
+curl -fsS -X POST -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' "https://api.cloudflare.com/client/v4/zones/<zone id>/dns_records" --data '{"type":"TXT","name":"_railway-verify.mcp","content":"<value Railway printed>"}'
 ```
 
 Add nothing else and do not touch existing records, above all the apex, which points at GitHub Pages for the product site. Then wait for `RAILWAY_API_TOKEN="$(cat ~/.config/railway-personal/token)" railway domain --project <project id> --environment production status mcp.ibridge.fyi --service ibridge` to show the certificate issued, and:

@@ -45,6 +45,9 @@ pub struct FakeScript {
     pub fail_status: bool,
     /// The first `FETCH` response is not valid IMAP.
     pub corrupt_fetch: bool,
+    /// An inbox `FETCH` answers its first message, then a line that is not valid IMAP, so the
+    /// parser stops there and every later message is lost.
+    pub corrupt_fetch_after_first: bool,
     /// The first inbox `FETCH` on any connection is not valid IMAP. Later ones, and every
     /// connection opened afterwards, answer normally.
     pub corrupt_fetch_once: bool,
@@ -811,6 +814,9 @@ fn fetch_inbox(tag: &Tag<'_>, script: &FakeScript, wanted: Wanted) -> Vec<u8> {
     for (seq, (uid, head, body)) in messages.into_iter().enumerate() {
         let seq = u32::try_from(seq.saturating_add(1)).unwrap_or(1);
         push_fetch(&mut bytes, seq, uid, &head, &body, wanted);
+        if script.corrupt_fetch_after_first && seq == 1 {
+            bytes.extend(b"* 2 FETCH !!!\r\n");
+        }
     }
     bytes.extend(tagged_ok(tag));
     bytes

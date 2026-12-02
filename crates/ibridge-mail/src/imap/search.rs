@@ -114,17 +114,14 @@ async fn search_with<C: Connect>(
         warnings = warnings.saturating_add(1);
     }
     hits.sort_by(|left, right| right.unix.cmp(&left.unix).then(right.uid.cmp(&left.uid)));
-    // A line the parser rejected closes the stream, so the bodies cannot be read.
+    // A line the parser rejected closes the stream, so the bodies cannot be read: list the
+    // hits read before it, without a sender or subject.
     if meta.unparsed {
-        return Ok(SearchPage {
-            messages: Vec::new(),
-            next_cursor: None,
-            warnings,
-        });
+        return page(path, validity, &hits, query, warnings, None);
     }
     let (start, end) = window(&hits, query)?;
     if start == end {
-        return page(path, validity, &hits, query, warnings, &HashMap::new());
+        return page(path, validity, &hits, query, warnings, None);
     }
     let page_uids: Vec<u32> = hits[start..end].iter().map(|hit| hit.uid).collect();
     let mut bodies = HashMap::new();
@@ -141,7 +138,7 @@ async fn search_with<C: Connect>(
     if bodies_reply.unparsed {
         warnings = warnings.saturating_add(1);
     }
-    page(path, validity, &hits, query, warnings, &bodies)
+    page(path, validity, &hits, query, warnings, Some(&bodies))
 }
 
 struct Hit {
@@ -236,17 +233,23 @@ fn page(
     hits: &[Hit],
     query: &MailSearch,
     mut warnings: u32,
-    bodies: &HashMap<u32, Vec<u8>>,
+    bodies: Option<&HashMap<u32, Vec<u8>>>,
 ) -> Result<SearchPage, CoreError> {
     let (start, end) = window(hits, query)?;
     let mut messages = Vec::new();
     for hit in &hits[start..end] {
-        let Some((from, subject)) = bodies
-            .get(&hit.uid)
-            .and_then(|bytes| crate::mime::search_headers(bytes))
-        else {
-            warnings = warnings.saturating_add(1);
-            continue;
+        let (from, subject) = match bodies {
+            None => (String::new(), String::new()),
+            Some(bodies) => {
+                let Some(headers) = bodies
+                    .get(&hit.uid)
+                    .and_then(|bytes| crate::mime::search_headers(bytes))
+                else {
+                    warnings = warnings.saturating_add(1);
+                    continue;
+                };
+                headers
+            }
         };
         let uid = Uid::try_from(hit.uid)
             .map_err(|_| CoreError::Protocol("imap command failed".to_owned()))?;
@@ -827,6 +830,31 @@ mod tests {
             quoted.warnings, plain.warnings,
             "the message is readable, so it is not a warning"
         );
+    }
+
+    #[tokio::test]
+    async fn search_lists_the_hits_read_before_an_unparsed_line() {
+        let inbox = MailboxPath::try_from("INBOX").expect("inbox");
+        let (_fake, pooled) = pool(FakeScript {
+            corrupt_fetch_after_first: true,
+            ..FakeScript::default()
+        });
+        let page = pooled
+            .search(&MailSearch {
+                mailbox: Some(inbox),
+                ..query()
+            })
+            .await
+            .expect("one unparsed FETCH does not fail the search");
+        assert_eq!(
+            page.messages
+                .iter()
+                .map(|message| message.id.uid.get())
+                .collect::<Vec<_>>(),
+            vec![4],
+            "the hit read before the bad line is still listed"
+        );
+        assert!(page.warnings >= 1, "the unparsed line is a warning");
     }
 
     #[tokio::test]

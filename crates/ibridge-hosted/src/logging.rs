@@ -2,7 +2,7 @@
 
 //! JSON logs for the hosted server.
 //!
-//! Railway keeps what the process prints, so a line must never carry a secret or
+//! The host platform keeps what the process prints, so a line must never carry a secret or
 //! a message. Nothing in this workspace formats a request body, a header or a tool
 //! result; the request log in `oauth` records only the method, the redacted path and
 //! the outcome. Dependencies are another matter: `rmcp` logs every tool result at
@@ -133,7 +133,7 @@ where
     )
 }
 
-/// Sends JSON logs to stdout, which is where Railway reads them. `IBRIDGE_LOG` sets the level.
+/// Sends JSON logs to stdout, which is where the host platform reads them. `IBRIDGE_LOG` sets the level.
 ///
 /// A second call, or a subscriber set earlier, is left alone.
 pub fn init() {

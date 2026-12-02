@@ -28,7 +28,7 @@ enum Command {
         #[command(subcommand)]
         action: DaemonAction,
     },
-    /// Operator commands for the hosted service, run on its host (for example with `railway ssh`).
+    /// Operator commands for the hosted service, run on its host (for example with `docker exec`, or a one-off job on Render).
     #[cfg(feature = "hosted")]
     Admin {
         /// Where the hosted database lives.
@@ -69,7 +69,7 @@ enum Command {
         #[cfg(feature = "hosted")]
         #[arg(long, requires = "hosted")]
         multi_tenant: bool,
-        /// Trust `X-Forwarded-For` from the platform's proxy (Railway, Fly). Also `IBRIDGE_BEHIND_PROXY=true`.
+        /// Trust `X-Forwarded-For` from the platform's proxy (Render, Fly, Railway). Also `IBRIDGE_BEHIND_PROXY=true`.
         #[cfg(feature = "hosted")]
         #[arg(long, requires = "hosted")]
         behind_proxy: bool,

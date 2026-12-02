@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `/healthz` says the process is up. `/readyz` says it can serve: the database
-//! answers and holds this build's schema. Railway restarts on `/readyz`; the
+//! answers and holds this build's schema. The host platform restarts on `/readyz`; the
 //! external uptime check watches `/healthz`.
 
 use axum::Router;

@@ -36,7 +36,7 @@ Each provider crate maps protocol failures onto `Auth`, `Network`, `Protocol`, `
 - `RateLimited` is a tool error from every source (send cap, one-click cap, guest cap, DAV, IMAP pool). The message gives the wait in minutes, rounded up, when `retry_after` is known.
 - Every other failure, `Network` outside a send included, becomes an internal error. The message has no secrets and no raw server text.
 - Every failed tool call logs one `warn` event, `tool call failed`, with `tool` and `kind` and nothing else (`crates/ibridge-server/src/failure_log.rs`). `kind` is `CoreError::kind()` when the error went through `mapped()`, else `invalid_params`, `internal`, `tool_error` or `no_plan`. Never add arguments, addresses, bodies or server text to that event. New early-exit sites in `call_tool` paths log through `log_failure`.
-- A host that blocks outbound port 587 fails every send while sign-in and reads keep working. See "Outbound SMTP" in `docs/self-host.md`: run `ibridge admin smtp-check` on the host after every deploy, because the sign-in check alone proves nothing about SMTP.
+- A host that blocks outbound port 587 fails every send while sign-in and reads keep working. See "Outbound SMTP" in `docs/self-host.md`: run `ibridge admin smtp-check` on the host after every deploy, because the sign-in check alone proves nothing about SMTP. The public instance runs on Render; its runbook, including the smtp-check one-off job, is `docs/deploy-render.md`.
 
 ## Secrets
 

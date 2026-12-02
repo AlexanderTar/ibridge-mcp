@@ -122,6 +122,20 @@ A manual deploy of the latest `main` (for example after a variable change) is `r
 
 An allowlist limits sign-in even with `--multi-tenant`, so the closed instance accepts only your address.
 
+**Check outbound SMTP after every deploy.** Sign-in and reading mail never touch SMTP, so a host that blocks outbound port 587 looks healthy while every send fails (this is how the Railway instance failed: see [self-host.md](self-host.md#outbound-smtp)). Run `ibridge admin smtp-check` on Render as a one-off job. A job runs the service's image with its environment variables in its own container, starts in seconds, bills per second, and does not restart or redeploy the service, so it causes no deploy gap. It cannot reach the persistent disk, which the check does not need: it opens no database and creates no `--data-dir`.
+
+```sh
+SRV=srv-dc64bop7lnhs73dvjhc0
+T0="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+JOB="$(curl -fsS -X POST -H @<(printf 'Authorization: Bearer %s\n' "$KEY") -H 'Content-Type: application/json' \
+  -d '{"startCommand":"ibridge admin smtp-check"}' "https://api.render.com/v1/services/$SRV/jobs" | jq -r .id)"
+# poll until .status is succeeded or failed (.finishedAt is set):
+curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "$KEY") "https://api.render.com/v1/services/$SRV/jobs/$JOB" | jq '{status, startedAt, finishedAt}'
+render logs --resources "$JOB" --start "$T0" --end "$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o text --confirm
+```
+
+`KEY` is read as in step 3. A pass prints `ok: smtp.mail.me.com:587 answered, offered STARTTLS and presented a valid certificate. No credentials were sent.` and the job ends `succeeded`. A failure prints `smtp-check failed: <class> (...)`, ends `failed`, and the classes are in [self-host.md](self-host.md#outbound-smtp); `timed_out` is what a host that silently drops port 587 looks like. If it fails, do not open or keep sign-ups open: sends fail from this host. The job mechanism was proven on 2026-12-02 with `ibridge --version` (201 on creation, then `succeeded`); *untested:* the `smtp-check` command on Render, because the image running there predates it. Run it once as the first check after the deploy that ships it, and record the date here.
+
 ## 6. DNS for mcp.ibridge.fyi
 
 The custom domain `mcp.ibridge.fyi` (`cdm-dc64ldeq1p3s73cp95t0`) is verified on the service, with a Let's Encrypt certificate that Render issues. In the `ibridge.fyi` zone the record is a `CNAME` named `mcp` pointing at `ibridge-ggoy.onrender.com`, with `proxied` set to `false` (DNS-only) and TTL 60. Render issues its own certificate and must see its own address, so never turn on the Cloudflare proxy for this record. Check it without changing anything:
@@ -320,6 +334,7 @@ Your own account was created while the instance was closed, so it counts toward 
   4. Restore the Docker command from step 3 and delete the secret file. Make a command that must run only once guard itself with a marker file in `/data` (the 2026-11-29 import used `/data/.imported-spike97`).
 
   Setting the command and restoring it are two deploys, so one-off commands cost the deploy gap twice and a start that fails leaves the instance down: check the script before you save. *Untested here* as a recipe: the same method did the 2026-11-29 database import. Never put a secret in the script itself.
+- **Check outbound SMTP:** `ibridge admin smtp-check` as a one-off job through the Render API (step 5). Unlike the boot script above, it needs no secret file and no second deploy.
 - **Suspend or delete an account:** `ibridge admin suspend <address>` or `ibridge admin delete <address>`, run as above. The command runs outside the server process, so the server refuses the account's tokens from the next call but its idle mail sessions close on their own within five minutes. Then tell the person to revoke the app-specific password at Apple.
 - **Comp or uncomp a user:** `ibridge admin comp <Apple email or Firebase uid>` and `ibridge admin uncomp <...>`, run the same way (step 13).
 - **Deploy a new version:** merge the approved pull request into `main`. Render builds that commit and deploys it once checks pass (step 3); watch `render deploys list` or the Events tab and `/readyz`. A change that touches only `*.md`, `docs/**` or `site/**` does not deploy. Any other change causes the deploy gap (step 3), which the owner accepted. A deploy restarts the service and ends open sessions; people reconnect without signing in again.

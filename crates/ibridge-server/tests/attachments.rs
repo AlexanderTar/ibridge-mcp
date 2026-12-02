@@ -9,8 +9,8 @@ use std::sync::Arc;
 use base64::Engine as _;
 use ibridge_auth::Credentials;
 use ibridge_core::{
-    AppleId, Attachment, AttachmentInfo, CoreError, Draft, FlagChange, MailSearch, Mailbox,
-    MailboxPath, MessageId, Uid, UidValidity, encode,
+    AppleId, Attachment, AttachmentInfo, AttachmentRead, CoreError, Draft, FlagChange, MailSearch,
+    Mailbox, MailboxPath, MessageId, NATIVE_IMAGE_MAX_BYTES, Uid, UidValidity, encode,
 };
 use ibridge_mail::{Connect, ImapPool};
 use ibridge_server::{
@@ -61,6 +61,7 @@ impl MailApi for Backend {
         id: &MessageId,
         part: &str,
         offset: usize,
+        read: AttachmentRead,
     ) -> Result<MailPart, CoreError> {
         let Some(pool) = &self.0 else {
             return Ok(MailPart {
@@ -77,7 +78,7 @@ impl MailApi for Backend {
                 next_offset: Some(16_384),
             });
         };
-        let fetched = pool.get_attachment(id, part, offset).await?;
+        let fetched = pool.get_attachment(id, part, offset, read).await?;
         Ok(MailPart {
             attachment: fetched.attachment,
             next_offset: fetched.next_offset,
@@ -286,4 +287,147 @@ async fn a_long_file_name_cannot_push_a_page_past_25000_characters() {
         text_chars(&result)
     );
     assert_eq!(bytes_in_text(&result), pattern_bytes(16_384));
+}
+
+/// The image blocks of a result as `(mime type, bytes)`.
+fn images(result: &CallToolResult) -> Vec<(String, Vec<u8>)> {
+    result
+        .content
+        .iter()
+        .filter_map(|block| block.as_image())
+        .map(|image| (image.mime_type.clone(), decode(&image.data)))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_small_image_comes_back_as_one_image_block_and_metadata_only() {
+    let (fake, client) = imap_client().await;
+    let result = get_attachment(&client, 80, "2", 0, serde_json::json!({})).await;
+    assert_eq!(result.is_error, Some(false), "{result:?}");
+    let blocks = images(&result);
+    assert_eq!(blocks.len(), 1, "one image block");
+    assert_eq!(blocks[0].0, "image/png");
+    assert!(
+        blocks[0].1 == pattern_bytes(3_000),
+        "the image block holds the whole file, byte for byte"
+    );
+    let structured = result
+        .structured_content
+        .clone()
+        .expect("structured content");
+    assert!(
+        structured["bytes_base64"].is_null(),
+        "no bytes in structured content"
+    );
+    assert!(
+        structured["next_offset"].is_null(),
+        "nothing is left to page"
+    );
+    assert_eq!(structured["size"], 3_000);
+    assert_eq!(structured["name"], "pic.png");
+    assert!(
+        texts(&result).iter().all(|text| text.len() < 1_000),
+        "the text blocks carry no bytes"
+    );
+    assert!(
+        fake.lines()
+            .iter()
+            .all(|line| !line.contains("BODY.PEEK[]")),
+        "the image is read by range, not from the whole message"
+    );
+}
+
+/// A client over a fake with a PNG of `len` bytes in UID 82.
+async fn client_with_image(len: usize) -> Client {
+    let fake = FakeImap::spawn(FakeScript {
+        attachment_messages: true,
+        oversize_image: Some(len),
+        ..FakeScript::default()
+    });
+    let credentials = Credentials::new(
+        AppleId::try_from("ada@icloud.com").expect("apple id"),
+        "test-secret",
+    );
+    connect(Backend(Some(ImapPool::new(credentials, Fake(fake))))).await
+}
+
+#[tokio::test]
+async fn an_image_of_the_largest_native_size_is_one_image_block() {
+    let client = client_with_image(NATIVE_IMAGE_MAX_BYTES).await;
+    let result = get_attachment(&client, 82, "2", 0, serde_json::json!({})).await;
+    assert_eq!(result.is_error, Some(false), "{result:?}");
+    let blocks = images(&result);
+    assert_eq!(blocks.len(), 1, "one image block");
+    assert!(
+        blocks[0].1 == pattern_bytes(NATIVE_IMAGE_MAX_BYTES),
+        "the whole image, byte for byte"
+    );
+}
+
+#[tokio::test]
+async fn an_image_one_byte_over_the_ceiling_is_paged_like_any_binary() {
+    let client = client_with_image(NATIVE_IMAGE_MAX_BYTES + 1).await;
+    let first = get_attachment(&client, 82, "2", 0, serde_json::json!({})).await;
+    assert_eq!(first.is_error, Some(false), "{first:?}");
+    assert!(
+        images(&first).is_empty(),
+        "no image block above the ceiling"
+    );
+    assert_eq!(
+        first.structured_content.as_ref().expect("structured")["next_offset"],
+        16_384
+    );
+    assert_eq!(
+        bytes_in_text(&first),
+        pattern_bytes(NATIVE_IMAGE_MAX_BYTES + 1)[..16_384]
+    );
+}
+
+#[tokio::test]
+async fn an_image_read_from_an_offset_or_in_bytes_form_is_a_page() {
+    let (_fake, client) = imap_client().await;
+    let later = get_attachment(&client, 80, "2", 1_000, serde_json::json!({})).await;
+    assert!(images(&later).is_empty(), "an offset asks for a page");
+    assert_eq!(bytes_in_text(&later), pattern_bytes(3_000)[1_000..]);
+    let bytes = get_attachment(&client, 80, "2", 0, serde_json::json!({ "form": "bytes" })).await;
+    assert!(
+        images(&bytes).is_empty(),
+        "the bytes form never returns an image block"
+    );
+    let page = bytes.structured_content.as_ref().expect("structured")["bytes_base64"]
+        .as_str()
+        .expect("bytes")
+        .to_owned();
+    assert_eq!(decode(&page), pattern_bytes(3_000));
+}
+
+#[tokio::test]
+async fn a_document_is_still_paged() {
+    let (_fake, client) = imap_client().await;
+    let result = get_attachment(&client, 81, "2", 0, serde_json::json!({})).await;
+    assert!(images(&result).is_empty(), "a PDF is not an image block");
+    assert!(
+        result
+            .content
+            .iter()
+            .all(|block| block.as_image().is_none() && block.as_resource().is_none()),
+        "no native block for a document"
+    );
+}
+
+#[tokio::test]
+async fn an_image_whose_lines_cannot_be_mapped_is_still_returned_whole() {
+    let (fake, client) = imap_client().await;
+    let result = get_attachment(&client, 85, "2", 0, serde_json::json!({})).await;
+    assert_eq!(result.is_error, Some(false), "{result:?}");
+    let blocks = images(&result);
+    assert_eq!(blocks.len(), 1, "one image block");
+    assert!(
+        blocks[0].1 == pattern_bytes(9_000),
+        "the whole image, byte for byte"
+    );
+    assert!(
+        fake.lines().iter().any(|line| line.contains("BODY.PEEK[]")),
+        "lines of different lengths are read from the whole message"
+    );
 }

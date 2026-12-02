@@ -79,6 +79,7 @@ impl MailApi for FakeMail {
         _id: &MessageId,
         _part: &str,
         _offset: usize,
+        _read: ibridge_core::AttachmentRead,
     ) -> Result<MailPart, CoreError> {
         Err(OFF)
     }

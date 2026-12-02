@@ -3,7 +3,7 @@
 //! Message and attachment fetch.
 
 use async_imap::imap_proto::{AttributeValue, Response};
-use ibridge_core::{Attachment, CoreError, Message, MessageId, Unsubscribe};
+use ibridge_core::{Attachment, AttachmentRead, CoreError, Message, MessageId, Unsubscribe};
 
 use super::pool::{Connect, ImapPool, Lease, map_command};
 use super::range;
@@ -60,7 +60,8 @@ impl<C: Connect> ImapPool<C> {
     }
 
     /// Fetches one attachment. `offset` is a Unicode scalar index into a text part, or a
-    /// byte offset into a binary one, which comes back 16 KiB at a time.
+    /// byte offset into a binary one, which comes back 16 KiB at a time, or whole for a
+    /// native image when `read` is [`AttachmentRead::WholeImage`].
     ///
     /// # Errors
     ///
@@ -70,14 +71,15 @@ impl<C: Connect> ImapPool<C> {
         id: &MessageId,
         part: &str,
         offset: usize,
+        read: AttachmentRead,
     ) -> Result<FetchedAttachment, CoreError> {
         let mut lease = self.checkout().await?;
-        let ranged = range::read_page(&mut lease, id, part, offset, mime::BINARY_WINDOW).await;
+        let ranged = range::read_page(&mut lease, id, part, offset, read).await;
         if let Some(page) = lease.settle(ranged)? {
             return Ok(page);
         }
         let body = load_body(self, id).await?;
-        let (attachment, next_offset) = mime::read_attachment(&body, part, offset)?;
+        let (attachment, next_offset) = mime::read_attachment(&body, part, offset, read)?;
         Ok(FetchedAttachment {
             attachment,
             next_offset,
@@ -204,7 +206,8 @@ async fn fetch_body<C: Connect>(
 #[cfg(test)]
 mod tests {
     use ibridge_core::{
-        CoreError, MailSearch, MailboxPath, MessageId, Uid, UidValidity, UnsubscribeMethod,
+        AttachmentRead, CoreError, MailSearch, MailboxPath, MessageId, Uid, UidValidity,
+        UnsubscribeMethod,
     };
     use ibridge_testkit::imap_fake::{FakeImap, FakeScript};
     use ibridge_testkit::pattern_bytes;
@@ -348,7 +351,7 @@ mod tests {
     async fn get_attachment_text_extracted() {
         let (_fake, pooled) = pool(FakeScript::default());
         let attachment = pooled
-            .get_attachment(&message_id(50), "1", 0)
+            .get_attachment(&message_id(50), "1", 0, AttachmentRead::Page)
             .await
             .expect("text part");
         assert_eq!(attachment.attachment.text.as_deref(), Some("note"));
@@ -400,7 +403,7 @@ mod tests {
         let mut pages = 0;
         loop {
             let page = pooled
-                .get_attachment(&message_id(50), "2", offset)
+                .get_attachment(&message_id(50), "2", offset, AttachmentRead::Page)
                 .await
                 .expect("a binary over 64 KiB is read in pages");
             let bytes = page.attachment.bytes.expect("a page of bytes");
@@ -428,7 +431,7 @@ mod tests {
     async fn a_binary_page_is_read_with_a_ranged_fetch_not_the_whole_message() {
         let (fake, pooled) = pool(FakeScript::default());
         let page = pooled
-            .get_attachment(&message_id(50), "2", 16_384)
+            .get_attachment(&message_id(50), "2", 16_384, AttachmentRead::Page)
             .await
             .expect("the second page of the binary");
         assert_eq!(page.attachment.bytes.map(|bytes| bytes.len()), Some(16_384));
@@ -462,7 +465,7 @@ mod tests {
         let mut pages = 0;
         loop {
             let page = pooled
-                .get_attachment(&message_id(uid), part, offset)
+                .get_attachment(&message_id(uid), part, offset, AttachmentRead::Page)
                 .await
                 .expect("a page");
             let size = page.attachment.info.size;
@@ -515,7 +518,7 @@ mod tests {
         let expected = pattern_bytes(100_000);
         for offset in [1, 56, 57, 58, 12_345, 99_999] {
             let page = pooled
-                .get_attachment(&message_id(81), "2", offset)
+                .get_attachment(&message_id(81), "2", offset, AttachmentRead::Page)
                 .await
                 .expect("a page from the middle of the file");
             let bytes = page.attachment.bytes.expect("bytes");
@@ -553,7 +556,7 @@ mod tests {
         assert_eq!(file.part, "2", "the second child of the multipart");
         assert_eq!(file.size, 100_000);
         let page = pooled
-            .get_attachment(&message_id(81), &file.part, 0)
+            .get_attachment(&message_id(81), &file.part, 0, AttachmentRead::Page)
             .await
             .expect("the part from the listing");
         let info = page.attachment.info;
@@ -567,7 +570,7 @@ mod tests {
     async fn a_binary_offset_past_the_end_reads_nothing_and_stops() {
         let (_fake, pooled) = pool(FakeScript::default());
         let page = pooled
-            .get_attachment(&message_id(50), "2", 1_000_000)
+            .get_attachment(&message_id(50), "2", 1_000_000, AttachmentRead::Page)
             .await
             .expect("an offset past the end is not an error");
         assert_eq!(page.attachment.bytes.as_deref(), Some(b"".as_slice()));
@@ -616,7 +619,7 @@ mod tests {
             ..FakeScript::default()
         });
         let first = pooled
-            .get_attachment(&message_id(8), "1", 0)
+            .get_attachment(&message_id(8), "1", 0, AttachmentRead::Page)
             .await
             .expect("long text attachment");
         assert_eq!(
@@ -631,7 +634,7 @@ mod tests {
         );
         assert_eq!(first.next_offset, Some(40_000));
         let rest = pooled
-            .get_attachment(&message_id(8), "1", 40_000)
+            .get_attachment(&message_id(8), "1", 40_000, AttachmentRead::Page)
             .await
             .expect("attachment tail");
         assert_eq!(
@@ -646,7 +649,7 @@ mod tests {
     async fn get_attachment_rejects_a_non_attachment() {
         let (_fake, pooled) = pool(FakeScript::default());
         let error = pooled
-            .get_attachment(&message_id(50), "0", 0)
+            .get_attachment(&message_id(50), "0", 0, AttachmentRead::Page)
             .await
             .expect_err("the whole message is not an attachment");
         assert!(

@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ibridge_core::{
-    CalendarProvider, ContactsProvider, CoreError, Draft, FlagChange, MailSearch, Mailbox,
-    MailboxPath, MailboxRole, Message, MessageId, MessageSummary, OneClickFailure,
-    RemindersProvider, Unsubscribe, UnsubscribeMethod, decode, encode,
+    AttachmentRead, CalendarProvider, ContactsProvider, CoreError, Draft, FlagChange, MailSearch,
+    Mailbox, MailboxPath, MailboxRole, Message, MessageId, MessageSummary, OneClickFailure,
+    RemindersProvider, Unsubscribe, UnsubscribeMethod, decode, encode, is_native_image,
 };
 use rmcp::handler::server::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -456,10 +456,28 @@ where
         let id = require_id(&params.id)?;
         let offset = body_offset(params.offset)?;
         let _permit = self.permit().await?;
-        let fetched = try_mail!(self.mail.get_attachment(&id, &params.part, offset).await);
+        let read = if params.form == AttachmentForm::Auto {
+            AttachmentRead::WholeImage
+        } else {
+            AttachmentRead::Page
+        };
+        let fetched = try_mail!(
+            self.mail
+                .get_attachment(&id, &params.part, offset, read)
+                .await
+        );
         let part = fetched.attachment;
         let is_binary = part.bytes.is_some();
-        let out = AttachmentOut {
+        let whole_image = is_binary
+            && offset == 0
+            && fetched.next_offset.is_none()
+            && params.form == AttachmentForm::Auto
+            && is_native_image(&part.info.content_type)
+            && part
+                .bytes
+                .as_ref()
+                .is_some_and(|bytes| u64::try_from(bytes.len()) == Ok(part.info.size));
+        let mut out = AttachmentOut {
             content_type: clip(&strip_hidden(&part.info.content_type), MAX_TYPE),
             name: clip(&strip_hidden(&part.info.name), MAX_NAME),
             size: part.info.size,
@@ -469,6 +487,9 @@ where
             }),
             next_offset: widen(fetched.next_offset),
         };
+        if whole_image && let Some(data) = out.bytes_base64.take() {
+            return Ok(image_result(&out, data, &part.info.content_type));
+        }
         if is_binary {
             return binary_page(out, params.form);
         }
@@ -810,6 +831,26 @@ fn binary_page(mut out: AttachmentOut, form: AttachmentForm) -> Result<CallToolR
     let mut result = CallToolResult::success(content);
     result.structured_content = Some(serde_json::to_value(&out).map_err(internal)?);
     Ok(result)
+}
+
+/// A native image: one image block that holds the file, and metadata-only structured content.
+fn image_result(out: &AttachmentOut, data: String, content_type: &str) -> CallToolResult {
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let summary = format!(
+        "image attachment of {} bytes, returned as an image",
+        out.size
+    );
+    let mut result = CallToolResult::success(vec![
+        ContentBlock::text(summary),
+        ContentBlock::image(data, mime),
+    ]);
+    result.structured_content = serde_json::to_value(out).ok();
+    result
 }
 
 /// At most `max` characters of `text`.

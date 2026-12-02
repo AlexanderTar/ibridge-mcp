@@ -332,6 +332,30 @@ impl Unsubscribe {
     }
 }
 
+/// The largest image, in decoded bytes, a read returns whole. An image above it is read in
+/// pages like any other binary file.
+pub const NATIVE_IMAGE_MAX_BYTES: usize = 1 << 20;
+
+/// Whether `content_type` is an image a client can show as an image: PNG, JPEG, GIF or WebP.
+#[must_use]
+pub fn is_native_image(content_type: &str) -> bool {
+    let kind = content_type.split(';').next().unwrap_or_default().trim();
+    ["image/png", "image/jpeg", "image/gif", "image/webp"]
+        .iter()
+        .any(|native| kind.eq_ignore_ascii_case(native))
+}
+
+/// What a read of a binary attachment may return.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AttachmentRead {
+    /// One page of up to 16 KiB from the offset.
+    Page,
+    /// The whole part, when it is an image [`is_native_image`] names of at most
+    /// [`NATIVE_IMAGE_MAX_BYTES`] and the offset is 0. Anything else is one page.
+    WholeImage,
+}
+
 /// A fetched attachment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attachment {

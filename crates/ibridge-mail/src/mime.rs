@@ -4,7 +4,10 @@
 
 use std::borrow::Cow;
 
-use ibridge_core::{Attachment, AttachmentInfo, CoreError, Unsubscribe, UnsubscribeMail};
+use ibridge_core::{
+    Attachment, AttachmentInfo, AttachmentRead, CoreError, NATIVE_IMAGE_MAX_BYTES, Unsubscribe,
+    UnsubscribeMail, is_native_image,
+};
 use mail_parser::decoders::html::html_to_text;
 use mail_parser::{AddressList, Message, MessageParser, MessagePart, PartKind};
 
@@ -247,8 +250,8 @@ fn body_text<'m>(message: &'m Message<'m>) -> Cow<'m, str> {
 }
 
 /// One attachment. Text parts use the same 40,000-scalar window as a body, and
-/// `offset` counts scalars. A binary part is read in pages of 16 KiB, and
-/// `offset` counts bytes; an offset past the end reads nothing.
+/// `offset` counts scalars. A binary part is read in pages of 16 KiB, or whole when `read`
+/// allows it and it is a native image that fits, and `offset` counts bytes; an offset past the end reads nothing.
 ///
 /// # Errors
 ///
@@ -257,6 +260,7 @@ pub(crate) fn read_attachment(
     bytes: &[u8],
     part: &str,
     offset: usize,
+    read: AttachmentRead,
 ) -> Result<(Attachment, Option<usize>), CoreError> {
     let message = MessageParser::new()
         .parse(bytes)
@@ -276,8 +280,13 @@ pub(crate) fn read_attachment(
         ));
     }
     let decoded = found.decoded();
+    let whole = read == AttachmentRead::WholeImage
+        && offset == 0
+        && is_native_image(&info.content_type)
+        && decoded.len() <= NATIVE_IMAGE_MAX_BYTES;
+    let window = if whole { decoded.len() } else { BINARY_WINDOW };
     let start = offset.min(decoded.len());
-    let end = start.saturating_add(BINARY_WINDOW).min(decoded.len());
+    let end = start.saturating_add(window).min(decoded.len());
     let next_offset = (end < decoded.len()).then_some(end);
     Ok((
         Attachment {

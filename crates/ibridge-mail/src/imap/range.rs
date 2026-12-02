@@ -13,7 +13,10 @@ use async_imap::imap_proto::{
     AttributeValue, BodyStructure, ContentEncoding, MessageSection, Response, SectionPath,
 };
 use base64::Engine as _;
-use ibridge_core::{Attachment, CoreError, MessageId};
+use ibridge_core::{
+    Attachment, AttachmentInfo, AttachmentRead, CoreError, MessageId, NATIVE_IMAGE_MAX_BYTES,
+    is_native_image,
+};
 
 use super::fetch::{FetchedAttachment, select};
 use super::pool::{Connect, Lease};
@@ -34,6 +37,25 @@ enum Shape {
     },
 }
 
+/// How much of the part a read takes.
+#[derive(Clone, Copy)]
+enum Window {
+    /// One page.
+    Page,
+    /// The whole part if it is at most [`NATIVE_IMAGE_MAX_BYTES`], otherwise one page.
+    Image,
+}
+
+impl Window {
+    /// Decoded bytes to take from a part of `size`.
+    fn bytes(self, size: usize) -> usize {
+        match self {
+            Self::Image if size <= NATIVE_IMAGE_MAX_BYTES => size,
+            Self::Image | Self::Page => mime::BINARY_WINDOW,
+        }
+    }
+}
+
 /// How a binary part is stored.
 #[derive(Clone, Copy)]
 enum Encoding {
@@ -42,7 +64,8 @@ enum Encoding {
     Identity,
 }
 
-/// Reads up to `window` decoded bytes of `part` from `offset`.
+/// Reads one page of `part` from `offset`: 16 KiB, or the whole file when `read` allows it and
+/// the part is a native image that fits.
 ///
 /// `Ok(None)` means this route cannot read the part and the whole message must be read.
 pub(super) async fn read_page<C: Connect>(
@@ -50,7 +73,7 @@ pub(super) async fn read_page<C: Connect>(
     id: &MessageId,
     part: &str,
     offset: usize,
-    window: usize,
+    read: AttachmentRead,
 ) -> Result<Option<FetchedAttachment>, CoreError> {
     let Some(path) = section_path(part) else {
         return Ok(None);
@@ -68,6 +91,16 @@ pub(super) async fn read_page<C: Connect>(
     let (Some(header), Some(probe)) = (head.header, head.probe) else {
         return Ok(None);
     };
+    let Some(info) = mime::part_info(&header, part, 0) else {
+        return Ok(None);
+    };
+    let window =
+        if read == AttachmentRead::WholeImage && offset == 0 && is_native_image(&info.content_type)
+        {
+            Window::Image
+        } else {
+            Window::Page
+        };
     let page = if probe.len() >= octets {
         whole_in_probe(&probe[..octets], encoding, offset, window)
     } else {
@@ -81,12 +114,12 @@ pub(super) async fn read_page<C: Connect>(
     let Some(page) = page else {
         return Ok(None);
     };
-    let Some(info) = mime::part_info(&header, part, page.size) else {
-        return Ok(None);
-    };
     Ok(Some(FetchedAttachment {
         attachment: Attachment {
-            info,
+            info: AttachmentInfo {
+                size: page.size,
+                ..info
+            },
             text: None,
             bytes: Some(page.bytes),
         },
@@ -113,11 +146,12 @@ impl Page {
     }
 }
 
-fn whole_in_probe(part: &[u8], encoding: Encoding, offset: usize, window: usize) -> Option<Page> {
+fn whole_in_probe(part: &[u8], encoding: Encoding, offset: usize, window: Window) -> Option<Page> {
     let decoded = match encoding {
         Encoding::Base64 => decode(part.iter().copied())?,
         Encoding::Identity => part.to_vec(),
     };
+    let window = window.bytes(decoded.len());
     let start = offset.min(decoded.len());
     let end = start.saturating_add(window).min(decoded.len());
     Some(Page::of(
@@ -134,8 +168,9 @@ async fn identity_page<C: Connect>(
     part: &str,
     octets: usize,
     offset: usize,
-    window: usize,
+    window: Window,
 ) -> Result<Option<Page>, CoreError> {
+    let window = window.bytes(octets);
     let start = offset.min(octets);
     let length = window.min(octets - start);
     if length == 0 {
@@ -150,6 +185,9 @@ async fn identity_page<C: Connect>(
 
 /// Maps decoded offsets to lines of base64 text, reads those lines and the last one (which
 /// tells the padding, so the exact decoded size), and decodes the page.
+///
+/// A read that may take the whole image reads the last line first, to know the size before
+/// it asks for the data.
 async fn base64_page<C: Connect>(
     lease: &mut Lease<'_, C>,
     id: &MessageId,
@@ -157,12 +195,25 @@ async fn base64_page<C: Connect>(
     probe: &[u8],
     octets: usize,
     offset: usize,
-    window: usize,
+    want: Window,
 ) -> Result<Option<Page>, CoreError> {
     let Some(layout) = Layout::of(probe, octets) else {
         return Ok(None);
     };
     let stride = layout.line + layout.eol;
+    let tail_start = octets.saturating_sub(stride + 2);
+    let tail_range = (tail_start, octets - tail_start);
+    let mut size = None;
+    if matches!(want, Window::Image) {
+        let Some(mut read) = fetch_ranges(lease, id, part, &[tail_range]).await? else {
+            return Ok(None);
+        };
+        let Some(known) = layout.decoded_size(&read.remove(0), octets) else {
+            return Ok(None);
+        };
+        size = Some(known);
+    }
+    let window = size.map_or(mime::BINARY_WINDOW, |size| want.bytes(size));
     let per_line = layout.line / 4 * 3;
     let first_line = offset / per_line;
     let start = first_line.saturating_mul(stride);
@@ -171,16 +222,23 @@ async fn base64_page<C: Connect>(
         .saturating_add(1)
         .saturating_mul(stride)
         .min(octets);
-    let tail_start = octets.saturating_sub(stride + 2);
-    let mut ranges = vec![(tail_start, octets - tail_start)];
+    let mut ranges = Vec::new();
+    if size.is_none() {
+        ranges.push(tail_range);
+    }
     if start < end {
         ranges.push((start, end - start));
     }
     let Some(mut read) = fetch_ranges(lease, id, part, &ranges).await? else {
         return Ok(None);
     };
-    let Some(size) = layout.decoded_size(&read.remove(0), octets) else {
-        return Ok(None);
+    let size = if let Some(size) = size {
+        size
+    } else {
+        let Some(size) = layout.decoded_size(&read.remove(0), octets) else {
+            return Ok(None);
+        };
+        size
     };
     if offset >= size {
         return Ok(Some(Page::of(size, size, window, Vec::new())));

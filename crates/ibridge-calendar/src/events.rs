@@ -8,7 +8,7 @@ use calcard::icalendar::{ICalendar, ICalendarProperty};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use http::{Method, Request};
 use ibridge_core::{
-    Calendar, CalendarProvider, CoreError, ETag, Event, EventDraft, EventList, EventQuery,
+    Calendar, CalendarProvider, CoreError, Created, ETag, Event, EventDraft, EventList, EventQuery,
     MAX_NAMED_SKIPS, ResourcePath, SkipReason, Skipped, UpdateScope,
 };
 use ibridge_dav::multistatus::Entry;
@@ -76,7 +76,7 @@ impl CalendarProvider for CalDavProvider {
         &self,
         calendar: &ResourcePath,
         draft: &EventDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    ) -> Result<Created, CoreError> {
         // Everything that can refuse a guest list runs before the first request.
         let guests = checked_guests(draft)?;
         let reservation = guests
@@ -107,13 +107,14 @@ impl CalendarProvider for CalDavProvider {
         let text = ical::new_event_text(&uid, Utc::now(), draft, invite.as_ref())?;
         let path =
             ResourcePath::try_from(format!("{key}/{uid}.ics").as_str()).map_err(|_| protocol())?;
-        self.client
+        let etag = self
+            .client
             .put_new(&home.url_of(path.as_str()), &text, ICS_TYPE)
             .await?;
         if let Some(reservation) = reservation {
             reservation.commit();
         }
-        Ok(path)
+        Ok(Created { path, etag })
     }
 
     async fn update_event(
@@ -807,12 +808,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_created_event_can_be_changed_with_the_etag_create_returned() {
+        let (fake, provider) = setup().await;
+        fake.put_answers_without_etag();
+        let created = provider
+            .create_event(&work(), &draft("Lunch", "2026-11-16T12:00:00Z", ""))
+            .await
+            .expect("create when the PUT reply has no ETag");
+        let moved = draft("Lunch", "2026-11-16T13:00:00Z", "2026-11-16T14:00:00Z");
+        provider
+            .update_event(
+                &created.path,
+                created.etag.as_ref().expect("the etag was read back"),
+                &moved,
+                &UpdateScope::Series,
+            )
+            .await
+            .expect("the etag create returned is the stored one, so the update matches");
+        let file = created
+            .path
+            .as_str()
+            .strip_prefix("work/")
+            .expect("under the collection");
+        let body = fake.body("work", file).expect("stored");
+        assert!(body.contains("20261116T130000Z"), "{body}");
+    }
+
+    #[tokio::test]
     async fn create_always_writes_dtend() {
         let (fake, provider) = setup().await;
         let utc = provider
             .create_event(&work(), &draft("Lunch", "2026-11-16T12:00:00Z", ""))
             .await
-            .expect("create without an end");
+            .expect("create without an end")
+            .path;
         let file = utc
             .as_str()
             .strip_prefix("work/")
@@ -842,7 +871,8 @@ mod tests {
         let path = provider
             .create_event(&work(), &zoned)
             .await
-            .expect("create zoned");
+            .expect("create zoned")
+            .path;
         let body = fake
             .body("work", path.as_str().strip_prefix("work/").expect("prefix"))
             .expect("stored");
@@ -858,7 +888,8 @@ mod tests {
         let day = provider
             .create_event(&work(), &draft("Offsite", "2026-11-20", ""))
             .await
-            .expect("create all-day");
+            .expect("create all-day")
+            .path;
         let body = fake
             .body("work", day.as_str().strip_prefix("work/").expect("prefix"))
             .expect("stored");

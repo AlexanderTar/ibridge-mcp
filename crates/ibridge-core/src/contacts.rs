@@ -3,7 +3,7 @@
 //! Contacts values and the contacts provider trait.
 
 use crate::error::CoreError;
-use crate::ids::{ETag, ResourcePath};
+use crate::ids::{Created, ETag, ResourcePath};
 
 /// A contact search.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,12 +115,12 @@ pub trait ContactsProvider {
     /// Returns [`CoreError`] when the contact cannot be read.
     async fn get(&self, path: &ResourcePath) -> Result<Contact, CoreError>;
 
-    /// Creates a contact.
+    /// Creates a contact and returns its path and `ETag`.
     ///
     /// # Errors
     ///
     /// Returns [`CoreError`] when the contact cannot be written.
-    async fn create(&self, draft: &ContactDraft) -> Result<ResourcePath, CoreError>;
+    async fn create(&self, draft: &ContactDraft) -> Result<Created, CoreError>;
 
     /// Replaces a contact when the `ETag` still matches.
     ///

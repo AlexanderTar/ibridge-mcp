@@ -13,14 +13,14 @@ use crate::imap::{Connect, ImapPool};
 use crate::limits::{SendLimits, SendWindow};
 #[cfg(test)]
 use crate::oneclick::OneClick;
-use crate::smtp::{OutgoingMail, SmtpClient};
+use crate::smtp::{OutgoingMail, SENT_APPEND_TIMEOUT, SmtpClient};
 
 /// A send that SMTP accepted.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SendOutcome {
     /// Id of the copy in Sent Messages.
     ///
-    /// `None` when the message was delivered and the Sent append failed.
+    /// `None` when the message was delivered and the Sent append failed or timed out.
     pub id: Option<MessageId>,
 }
 
@@ -143,8 +143,9 @@ impl<C: Connect> MailSession<C> {
 
     /// Sends `draft` and appends the same MIME to Sent Messages.
     ///
-    /// SMTP acceptance is success. A failed Sent append is logged and returned
-    /// as [`SendOutcome::id`] `None`, so a retry does not send the message again.
+    /// SMTP acceptance is success. A failed Sent append, or one still running after
+    /// [`SENT_APPEND_TIMEOUT`], is logged and returned as [`SendOutcome::id`] `None`, so a
+    /// retry does not send the message again. The connection that stalled is dropped.
     ///
     /// # Errors
     ///
@@ -170,10 +171,24 @@ impl<C: Connect> MailSession<C> {
                 return Err(error);
             }
         };
-        match self.imap.append(MailboxRole::Sent, None, &bytes).await {
-            Ok(id) => Ok(SendOutcome { id: Some(id) }),
-            Err(error) => {
+        // Dropping the append drops its lease, and a dropped lease is never reused: a timed-out
+        // command leaves the stream in the middle of a reply.
+        let appended = tokio::time::timeout(
+            SENT_APPEND_TIMEOUT,
+            self.imap.append(MailboxRole::Sent, None, &bytes),
+        )
+        .await;
+        match appended {
+            Ok(Ok(id)) => Ok(SendOutcome { id: Some(id) }),
+            Ok(Err(error)) => {
                 tracing::warn!(%error, "sent message was not copied to Sent Messages");
+                Ok(SendOutcome { id: None })
+            }
+            Err(_) => {
+                tracing::warn!(
+                    timeout_secs = SENT_APPEND_TIMEOUT.as_secs(),
+                    "saving the sent message to Sent Messages timed out"
+                );
                 Ok(SendOutcome { id: None })
             }
         }
@@ -326,6 +341,7 @@ mod tests {
     use ibridge_core::{OneClickFailure, UnsubscribeMethod};
     use ibridge_testkit::tls_fake::{TlsFake, TlsReply};
 
+    use super::SENT_APPEND_TIMEOUT;
     use super::{MailSession, UnsubscribeOutcome};
     use crate::imap::ImapPool;
     use crate::smtp::SmtpClient;
@@ -515,14 +531,25 @@ mod tests {
 
     /// A session with a cap of one send an hour, over a server that misbehaves as `fault`.
     async fn capped_session(fault: Fault) -> (SmtpCapture, MailSession<FakeImap>) {
+        capped_session_with(fault, None).await
+    }
+
+    /// Like [`capped_session`], with an overall send deadline when `deadline` is set.
+    async fn capped_session_with(
+        fault: Fault,
+        deadline: Option<std::time::Duration>,
+    ) -> (SmtpCapture, MailSession<FakeImap>) {
         let capture = SmtpCapture::start_faulty(fault).await;
         let fake = FakeImap::spawn(FakeScript {
             unsubscribe_messages: true,
             ..FakeScript::default()
         });
         let imap = ImapPool::new(credentials(), fake);
-        let smtp = SmtpClient::plain(credentials(), capture.host(), capture.port())
+        let mut smtp = SmtpClient::plain(credentials(), capture.host(), capture.port())
             .expect("loopback host is allowed");
+        if let Some(deadline) = deadline {
+            smtp = smtp.with_deadline(deadline);
+        }
         let session = MailSession::with_limits(
             imap,
             smtp,
@@ -548,6 +575,47 @@ mod tests {
             matches!(second, CoreError::RateLimited { .. }),
             "a message that may have been delivered counts, got {second:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_stall_after_the_body_uses_a_slot_of_the_hourly_cap() {
+        let deadline = Some(std::time::Duration::from_secs(10));
+        let (capture, session) = capped_session_with(Fault::StallAfterData, deadline).await;
+        let first_draft = draft();
+        let send = session.send(&first_draft);
+        let freeze = async {
+            capture.until_stalled().await;
+            tokio::time::pause();
+        };
+        let (first, ()) = tokio::join!(send, freeze);
+        let first = first.expect_err("the server took the body and went quiet");
+        assert!(matches!(first, CoreError::SendUnconfirmed), "got {first:?}");
+        let second = session.send(&draft()).await.expect_err("the cap is spent");
+        assert!(
+            matches!(second, CoreError::RateLimited { .. }),
+            "a message that may have been delivered counts, got {second:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stall_on_quit_after_acceptance_still_saves_the_sent_copy() {
+        let capture = SmtpCapture::start_faulty(Fault::StallAfterAccept).await;
+        let fake = FakeImap::spawn(FakeScript::default());
+        let imap = ImapPool::new(credentials(), fake.clone());
+        let smtp = SmtpClient::plain(credentials(), capture.host(), capture.port())
+            .expect("loopback host is allowed")
+            .with_deadline(std::time::Duration::from_secs(10));
+        let session = MailSession::new(imap, smtp);
+        let message = draft();
+        let send = session.send(&message);
+        let freeze = async {
+            capture.until_stalled().await;
+            tokio::time::pause();
+        };
+        let (outcome, ()) = tokio::join!(send, freeze);
+        let outcome = outcome.expect("the server accepted the message");
+        assert!(outcome.id.is_some(), "the Sent copy was saved");
+        assert_eq!(fake.appended().len(), 1, "one copy in Sent Messages");
     }
 
     #[tokio::test(start_paused = true)]
@@ -993,6 +1061,60 @@ mod tests {
             "the message was transmitted, got {}",
             capture.message()
         );
+    }
+
+    #[tokio::test]
+    async fn send_returns_without_a_sent_copy_when_the_append_stalls() {
+        let capture = SmtpCapture::start().await;
+        let fake = FakeImap::spawn(FakeScript {
+            stall_on: Some("APPEND"),
+            ..FakeScript::default()
+        });
+        let imap = ImapPool::new(credentials(), fake.clone());
+        let smtp = SmtpClient::plain(credentials(), capture.host(), capture.port())
+            .expect("loopback host is allowed");
+        let session = MailSession::new(imap, smtp);
+        let limit = SENT_APPEND_TIMEOUT;
+        let started = tokio::time::Instant::now();
+        // The clock stays real until the fake holds the APPEND, so SMTP over loopback is not
+        // raced by a clock that advances whenever the runtime is idle.
+        let freeze = async {
+            while !fake.commands().contains(&"APPEND") {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::pause();
+        };
+        let mail = draft();
+        let send = tokio::time::timeout(limit + Duration::from_secs(2), session.send(&mail));
+        let (result, ()) = tokio::join!(send, freeze);
+        let outcome = result
+            .expect("send gave up on the stalled Sent copy within the limit")
+            .expect(
+                "SMTP already delivered the message, so a stalled Sent copy is not a failed send",
+            );
+        assert!(outcome.id.is_none(), "a stalled append has no Sent id");
+        assert!(
+            started.elapsed() <= limit + Duration::from_secs(1),
+            "the append was cut off at the limit, took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            capture.message().contains("Bring napkins."),
+            "the message was transmitted, got {}",
+            capture.message()
+        );
+        let logins = fake.login_count();
+        let next = session
+            .imap()
+            .checkout()
+            .await
+            .expect("the pool opens a new session");
+        assert_eq!(
+            fake.login_count(),
+            logins + 1,
+            "the session that stalled on APPEND is not reused"
+        );
+        next.release();
     }
 
     #[tokio::test]

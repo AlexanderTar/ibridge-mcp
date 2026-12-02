@@ -3,7 +3,7 @@
 //! Calendar and reminders values and provider traits.
 
 use crate::error::CoreError;
-use crate::ids::{ETag, ResourcePath};
+use crate::ids::{Created, ETag, ResourcePath};
 
 /// A calendar collection.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,7 +173,7 @@ pub trait CalendarProvider {
     /// Returns [`CoreError`] when the event cannot be read.
     async fn get_event(&self, path: &ResourcePath) -> Result<Event, CoreError>;
 
-    /// Creates an event.
+    /// Creates an event and returns its path and `ETag`.
     ///
     /// # Errors
     ///
@@ -182,7 +182,7 @@ pub trait CalendarProvider {
         &self,
         calendar: &ResourcePath,
         draft: &EventDraft,
-    ) -> Result<ResourcePath, CoreError>;
+    ) -> Result<Created, CoreError>;
 
     /// Changes an event when the `ETag` still matches.
     ///
@@ -302,7 +302,7 @@ pub trait RemindersProvider {
     /// Returns [`CoreError::NotFound`] when the reminder does not exist.
     async fn get(&self, path: &ResourcePath) -> Result<Reminder, CoreError>;
 
-    /// Creates a reminder.
+    /// Creates a reminder and returns its path and `ETag`.
     ///
     /// # Errors
     ///
@@ -311,7 +311,7 @@ pub trait RemindersProvider {
         &self,
         list: &ResourcePath,
         draft: &ReminderDraft,
-    ) -> Result<ResourcePath, CoreError>;
+    ) -> Result<Created, CoreError>;
 
     /// Replaces a reminder when the `ETag` still matches.
     ///

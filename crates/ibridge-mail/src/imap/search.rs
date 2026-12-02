@@ -20,7 +20,8 @@ pub struct SearchPage {
     pub warnings: u32,
 }
 
-use super::pool::{Connect, ImapPool, map_command};
+use super::mailbox::select_resolving;
+use super::pool::{Connect, ImapPool};
 
 const DEFAULT_LIMIT: u32 = 25;
 const MAX_LIMIT: u32 = 100;
@@ -63,13 +64,8 @@ async fn search_with<C: Connect>(
     path: &MailboxPath,
 ) -> Result<SearchPage, CoreError> {
     let criteria = criteria(query)?;
-    let Some(session) = lease.session_mut() else {
-        return Err(CoreError::Network);
-    };
-    let selected = session
-        .select(path.as_str())
-        .await
-        .map_err(|error| map_command(&error))?;
+    let (selected, path) = select_resolving(lease, path).await?;
+    let path = &path;
     let validity = selected
         .uid_validity
         .ok_or_else(|| CoreError::Protocol("imap command failed".to_owned()))?;
@@ -372,29 +368,32 @@ fn quote_atom(value: &str) -> Result<(String, bool), CoreError> {
     Ok((format!("\"{escaped}\""), false))
 }
 
-fn imap_date(iso: &str) -> Result<String, CoreError> {
-    let mut parts = iso.split('-');
-    let year = parts.next();
-    let month = parts.next();
-    let day = parts.next();
-    let (Some(year), Some(month), Some(day)) = (year, month, day) else {
-        return Err(CoreError::InvalidInput(
-            "search date must be YYYY-MM-DD".to_owned(),
-        ));
+const BAD_DATE: &str = "search date must be YYYY-MM-DD or an RFC 3339 timestamp";
+
+/// An IMAP `date` from `YYYY-MM-DD` or an RFC 3339 timestamp. The date is the one written,
+/// so a clock time or an offset never moves it to another day.
+fn imap_date(value: &str) -> Result<String, CoreError> {
+    let bad = || CoreError::InvalidInput(BAD_DATE.to_owned());
+    let (date, time) = match value.split_once(['T', 't', ' ']) {
+        Some((date, time)) => (date, Some(time)),
+        None => (value, None),
     };
-    if parts.next().is_some() || year.len() != 4 || month.len() != 2 || day.len() != 2 {
-        return Err(CoreError::InvalidInput(
-            "search date must be YYYY-MM-DD".to_owned(),
-        ));
+    if time.is_some() && chrono::DateTime::parse_from_rfc3339(value).is_err() {
+        return Err(bad());
     }
-    let day_num: u32 = day
-        .parse()
-        .map_err(|_| CoreError::InvalidInput("search date must be YYYY-MM-DD".to_owned()))?;
-    if !(1..=31).contains(&day_num) || year.bytes().any(|byte| !byte.is_ascii_digit()) {
-        return Err(CoreError::InvalidInput(
-            "search date must be YYYY-MM-DD".to_owned(),
-        ));
+    let mut parts = date.split('-');
+    let (Some(year), Some(month), Some(day), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(bad());
+    };
+    let digits = |text: &str, len: usize| {
+        text.len() == len && text.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    if !digits(year, 4) || !digits(month, 2) || !digits(day, 2) {
+        return Err(bad());
     }
+    let day_num: u32 = day.parse().map_err(|_| bad())?;
     let month_name = match month {
         "01" => "Jan",
         "02" => "Feb",
@@ -408,12 +407,11 @@ fn imap_date(iso: &str) -> Result<String, CoreError> {
         "10" => "Oct",
         "11" => "Nov",
         "12" => "Dec",
-        _ => {
-            return Err(CoreError::InvalidInput(
-                "search date must be YYYY-MM-DD".to_owned(),
-            ));
-        }
+        _ => return Err(bad()),
     };
+    if !(1..=31).contains(&day_num) {
+        return Err(bad());
+    }
     Ok(format!("{day_num}-{month_name}-{year}"))
 }
 
@@ -603,6 +601,73 @@ mod tests {
             lines.iter().any(|line| line.contains("INBOX")),
             "search selects the requested mailbox, commands {lines:?}"
         );
+    }
+
+    /// `since` and `before` take `YYYY-MM-DD` or an RFC 3339 timestamp, and use the date as
+    /// the caller wrote it, whatever the clock time or offset.
+    #[tokio::test]
+    async fn search_dates_accept_a_day_or_an_rfc_3339_timestamp() {
+        let inbox = MailboxPath::try_from("INBOX").expect("inbox");
+        let accepted = [
+            ("2026-11-01", "1-Nov-2026"),
+            ("2026-11-01T00:00:00Z", "1-Nov-2026"),
+            ("2026-11-01T23:59:59-05:00", "1-Nov-2026"),
+            ("2026-12-31T23:30:00.250+14:00", "31-Dec-2026"),
+            ("2026-11-09t07:05:00z", "9-Nov-2026"),
+            ("2026-11-09 07:05:00Z", "9-Nov-2026"),
+        ];
+        let rejected = [
+            "",
+            "yesterday",
+            "2026-11-01T",
+            "2026-11-01T00:00:00",
+            "2026-11-01T00:00Z",
+            "2026-11-01T24:00:00Z",
+            "2026-11-01T00:60:00Z",
+            "2026-11-01T00:00:00+25:00",
+            "2026-11-01T00:00:00Zjunk",
+            "2026-13-01T00:00:00Z",
+            "2026-11-32T00:00:00Z",
+            "2026-11-1T00:00:00Z",
+            "20261101T000000Z",
+        ];
+        let mut failures = Vec::new();
+        for (given, expected) in accepted {
+            for (keyword, since, before) in
+                [("SINCE", Some(given), None), ("BEFORE", None, Some(given))]
+            {
+                let (fake, pooled) = pool(FakeScript::default());
+                let searched = pooled
+                    .search(&MailSearch {
+                        mailbox: Some(inbox.clone()),
+                        since: since.map(str::to_owned),
+                        before: before.map(str::to_owned),
+                        ..query()
+                    })
+                    .await;
+                let wanted = format!("{keyword} {expected}");
+                let sent = fake.lines().iter().any(|line| line.contains(&wanted));
+                if searched.is_err() || !sent {
+                    failures.push(format!(
+                        "{given} as {keyword}: {searched:?}; sent {wanted:?}: {sent}"
+                    ));
+                }
+            }
+        }
+        for given in rejected {
+            let (_fake, pooled) = pool(FakeScript::default());
+            let searched = pooled
+                .search(&MailSearch {
+                    mailbox: Some(inbox.clone()),
+                    since: Some(given.to_owned()),
+                    ..query()
+                })
+                .await;
+            if !matches!(searched, Err(CoreError::InvalidInput(_))) {
+                failures.push(format!("{given:?} must be invalid input, got {searched:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[tokio::test]

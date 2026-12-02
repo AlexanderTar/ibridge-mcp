@@ -30,7 +30,7 @@ use crate::dto::{
     UnsubscribeOut, UnsubscribeParams, UnsubscribeStatus, UnsubscribedOut,
 };
 use crate::error_map::{MappedError, map_core_error};
-use crate::failure_log::{logged, tool_label};
+use crate::failure_log::{CallContext, logged_for, tool_label};
 use crate::mail_api::{MailApi, MailDest, Unsubscribed};
 use crate::sanitize::strip_hidden;
 use crate::save::{safe_name, save_unique};
@@ -38,7 +38,8 @@ use crate::save::{safe_name, save_unique};
 const MAX_IN_FLIGHT: usize = 4;
 const DEFAULT_LIMIT: u32 = 25;
 const MAX_LIMIT: u32 = 100;
-const SENT_COPY_WARNING: &str = "sent, but the copy was not saved to Sent Messages";
+const SENT_COPY_WARNING: &str =
+    "sent, but the copy may not have been saved to Sent Messages; do not send it again";
 const LINK_ONLY_NOTE: &str = "The sender offers only a web link and does not support one-click unsubscribe, so nothing was sent. The link is as the sender wrote it; open it in a browser to unsubscribe.";
 const MAILTO_NOT_SENT: &str = "The sender also offers an unsubscribe email; it was not sent automatically. To send it, call mail_unsubscribe again with `\"method\": \"mailto\"`.";
 const NO_OTHER_ROUTE: &str =
@@ -115,6 +116,8 @@ enum Access {
 pub struct IbridgeServer<M, C = NoCalendar, K = NoContacts> {
     access: Access,
     account: AccountSnapshot,
+    /// What failure logs call the account, when the address is not to be derived from it.
+    log_ref: Option<Arc<str>>,
     mail: Arc<M>,
     pub(crate) calendar: Arc<C>,
     pub(crate) contacts: Arc<K>,
@@ -141,6 +144,7 @@ impl<M, C, K> Clone for IbridgeServer<M, C, K> {
         Self {
             access: self.access,
             account: self.account.clone(),
+            log_ref: self.log_ref.clone(),
             mail: Arc::clone(&self.mail),
             calendar: Arc::clone(&self.calendar),
             contacts: Arc::clone(&self.contacts),
@@ -254,6 +258,17 @@ where
         self
     }
 
+    /// Names the account in failure logs as `reference`, instead of a hash of the Apple ID.
+    ///
+    /// The hosted server passes the account's database id. A hash of an address can be
+    /// checked against a guessed address; an id cannot. Call it after
+    /// [`Self::with_calendar`] and [`Self::with_contacts`], which start a new server.
+    #[must_use]
+    pub fn with_log_ref(mut self, reference: impl Into<Arc<str>>) -> Self {
+        self.log_ref = Some(reference.into());
+        self
+    }
+
     /// Hides every contacts tool.
     #[must_use]
     pub fn without_contacts(mut self) -> Self {
@@ -353,6 +368,7 @@ where
         IbridgeServer {
             access,
             account,
+            log_ref: None,
             mail,
             calendar,
             contacts,
@@ -838,6 +854,19 @@ where
     }
 }
 
+/// The line that says a calendar, reminders or contacts write created `what`. A create whose
+/// `etag` could not be read back says so, because the item exists and creating it again
+/// would duplicate it.
+pub(crate) fn created_summary(what: &str, created: &ibridge_core::Created) -> String {
+    if created.etag.is_some() {
+        format!("{what} created")
+    } else {
+        format!(
+            "{what} created, but its etag could not be read back. It exists, so do not create it again; list it to get an etag before changing or deleting it"
+        )
+    }
+}
+
 pub(crate) fn respond<T: serde::Serialize>(
     value: &T,
     summary: String,
@@ -962,7 +991,7 @@ fn require_path(path: &str) -> Result<MailboxPath, ErrorData> {
 }
 
 fn parse_role(name: &str) -> Result<MailboxRole, ErrorData> {
-    match name {
+    match name.trim().to_ascii_lowercase().as_str() {
         "inbox" => Ok(MailboxRole::Inbox),
         "sent" => Ok(MailboxRole::Sent),
         "drafts" => Ok(MailboxRole::Drafts),
@@ -1156,7 +1185,13 @@ where
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
         let tool = tool_label(&request.name).to_owned();
-        logged(&tool, async {
+        let call_log = CallContext::new(
+            &self.account.apple_id,
+            self.log_ref.as_deref(),
+            self.router.get(&request.name),
+            request.arguments.as_ref(),
+        );
+        logged_for(&tool, &call_log, async {
             let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
             self.router.call(call).await
         })

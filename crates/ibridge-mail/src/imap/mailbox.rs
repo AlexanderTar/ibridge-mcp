@@ -2,11 +2,12 @@
 
 //! Mailbox listing.
 
+use async_imap::error::Error as ImapError;
 use async_imap::imap_proto::{MailboxDatum, Response};
 use async_imap::types::NameAttribute;
 use ibridge_core::{CoreError, Mailbox, MailboxPath, MailboxRole};
 
-use super::pool::{Connect, ImapPool, map_command};
+use super::pool::{Connect, ImapPool, Lease, map_command};
 
 /// One mailbox, including whether its role came from a SPECIAL-USE attribute.
 pub(crate) struct ListedMailbox {
@@ -44,9 +45,108 @@ impl<C: Connect> ImapPool<C> {
     }
 }
 
-async fn list_with<C: Connect>(
-    lease: &mut super::pool::Lease<'_, C>,
-) -> Result<Vec<ListedMailbox>, CoreError> {
+/// The mailbox with `role`. A SPECIAL-USE mailbox wins over a user folder that only shares
+/// the name.
+pub(super) fn with_role(mailboxes: &[ListedMailbox], role: MailboxRole) -> Option<&ListedMailbox> {
+    mailboxes
+        .iter()
+        .find(|mailbox| mailbox.role == role && mailbox.special_use)
+        .or_else(|| mailboxes.iter().find(|mailbox| mailbox.role == role))
+}
+
+/// The role a well-known nickname stands for, in any case: what callers write for
+/// iCloud's `Sent Messages`, `Deleted Messages` and the rest.
+fn nickname_role(name: &str) -> Option<MailboxRole> {
+    let role = match name.trim().to_ascii_lowercase().as_str() {
+        "inbox" => MailboxRole::Inbox,
+        "sent" | "sent items" | "sent mail" | "sent messages" => MailboxRole::Sent,
+        "trash" | "bin" | "deleted" | "deleted items" | "deleted messages" => MailboxRole::Trash,
+        "junk" | "junk mail" | "junk e-mail" | "spam" => MailboxRole::Junk,
+        "drafts" | "draft" => MailboxRole::Drafts,
+        "archive" | "archives" => MailboxRole::Archive,
+        "notes" => MailboxRole::Notes,
+        _ => return None,
+    };
+    Some(role)
+}
+
+/// The mailbox a caller's `name` means: the exact path, else the one path that differs only
+/// by case, else the mailbox with the role a nickname stands for.
+fn resolve(name: &str, mailboxes: &[ListedMailbox]) -> Option<MailboxPath> {
+    if let Some(exact) = mailboxes
+        .iter()
+        .find(|mailbox| mailbox.path.as_str() == name)
+    {
+        return Some(exact.path.clone());
+    }
+    let mut same_letters = mailboxes
+        .iter()
+        .filter(|mailbox| mailbox.path.as_str().eq_ignore_ascii_case(name));
+    if let (Some(only), None) = (same_letters.next(), same_letters.next()) {
+        return Some(only.path.clone());
+    }
+    let role = nickname_role(name)?;
+    with_role(mailboxes, role).map(|mailbox| mailbox.path.clone())
+}
+
+/// Lists the account's mailbox paths on `lease` (no STATUS, so no per-mailbox round trips)
+/// and resolves `name` among them.
+///
+/// # Errors
+///
+/// Returns [`CoreError::MailboxNotFound`] with the real paths when nothing fits, and the
+/// listing's own error when it fails.
+pub(super) async fn resolve_listed<C: Connect>(
+    lease: &mut Lease<'_, C>,
+    name: &str,
+) -> Result<MailboxPath, CoreError> {
+    let mailboxes = list_paths(lease).await?;
+    resolve(name, &mailboxes).ok_or_else(|| CoreError::MailboxNotFound {
+        available: mailboxes.into_iter().map(|mailbox| mailbox.path).collect(),
+    })
+}
+
+/// Selects the mailbox called `name`. A clean refusal means the account has no mailbox of
+/// exactly that name, so the account's list decides which one the caller meant, and that one
+/// is selected. Returns the selection and the path that was selected.
+///
+/// # Errors
+///
+/// Returns [`CoreError::MailboxNotFound`] when no mailbox fits `name`.
+pub(super) async fn select_resolving<C: Connect>(
+    lease: &mut Lease<'_, C>,
+    name: &MailboxPath,
+) -> Result<(async_imap::types::Mailbox, MailboxPath), CoreError> {
+    let Some(session) = lease.session_mut() else {
+        return Err(CoreError::Network);
+    };
+    let refused = match session.select(name.as_str()).await {
+        Ok(selected) => return Ok((selected, name.clone())),
+        Err(error) => error,
+    };
+    let mapped = map_command(&refused);
+    if !matches!(refused, ImapError::No(_) | ImapError::Bad(_))
+        || matches!(mapped, CoreError::RateLimited { .. })
+    {
+        return Err(mapped);
+    }
+    let resolved = resolve_listed(lease, name.as_str()).await?;
+    if resolved == *name {
+        // The mailbox exists, so the refusal was about something else.
+        return Err(mapped);
+    }
+    let Some(session) = lease.session_mut() else {
+        return Err(CoreError::Network);
+    };
+    let selected = session
+        .select(resolved.as_str())
+        .await
+        .map_err(|error| map_command(&error))?;
+    Ok((selected, resolved))
+}
+
+/// One LIST: every selectable mailbox with its role, counts left at zero.
+async fn list_paths<C: Connect>(lease: &mut Lease<'_, C>) -> Result<Vec<ListedMailbox>, CoreError> {
     let mut found = Vec::new();
     let reply = lease
         .run("LIST \"\" *", |response| {
@@ -60,20 +160,36 @@ async fn list_with<C: Connect>(
                 return;
             };
             let (role, special_use) = role_of(data.name.as_ref(), &data.name_attributes);
-            found.push((path, role, special_use));
+            found.push(ListedMailbox {
+                path,
+                role,
+                special_use,
+                total: 0,
+                unread: 0,
+            });
         })
         .await?;
     if reply.unparsed {
         return Err(CoreError::Protocol("imap command failed".to_owned()));
     }
-    let Some(session) = lease.session_mut() else {
-        return Err(CoreError::Network);
-    };
-    let mut mailboxes = Vec::with_capacity(found.len());
-    for (path, role, special_use) in found {
-        let status = session.status(path.as_str(), "(MESSAGES UNSEEN)").await;
-        let (total, unread) = match status {
-            Ok(status) => (status.exists, status.unseen.unwrap_or(0)),
+    Ok(found)
+}
+
+/// LIST plus a STATUS per mailbox for its counts.
+async fn list_with<C: Connect>(lease: &mut Lease<'_, C>) -> Result<Vec<ListedMailbox>, CoreError> {
+    let mut mailboxes = list_paths(lease).await?;
+    for mailbox in &mut mailboxes {
+        let Some(session) = lease.session_mut() else {
+            return Err(CoreError::Network);
+        };
+        match session
+            .status(mailbox.path.as_str(), "(MESSAGES UNSEEN)")
+            .await
+        {
+            Ok(status) => {
+                mailbox.total = status.exists;
+                mailbox.unread = status.unseen.unwrap_or(0);
+            }
             Err(error) => {
                 let mapped = map_command(&error);
                 // A refusal for one folder leaves it empty. A dead stream or a rate
@@ -81,16 +197,8 @@ async fn list_with<C: Connect>(
                 if matches!(mapped, CoreError::RateLimited { .. } | CoreError::Network) {
                     return Err(mapped);
                 }
-                (0, 0)
             }
-        };
-        mailboxes.push(ListedMailbox {
-            path,
-            role,
-            special_use,
-            total,
-            unread,
-        });
+        }
     }
     Ok(mailboxes)
 }
@@ -144,10 +252,11 @@ fn role_of(name: &str, attributes: &[NameAttribute<'_>]) -> (MailboxRole, bool) 
 
 #[cfg(test)]
 mod tests {
-    use ibridge_core::MailboxRole;
+    use ibridge_core::{MailboxPath, MailboxRole};
     use ibridge_testkit::imap_fake::FakeScript;
 
     use super::super::support::{pool, replay_pool};
+    use super::{ListedMailbox, resolve};
 
     #[tokio::test]
     async fn list_mailboxes_maps_special_use() {
@@ -217,6 +326,42 @@ mod tests {
             boxes.iter().any(|mailbox| mailbox.path.as_str() == "INBOX"),
             "the other mailboxes are still returned"
         );
+    }
+
+    fn listed(path: &str, role: MailboxRole) -> ListedMailbox {
+        ListedMailbox {
+            path: MailboxPath::try_from(path).expect("path"),
+            role,
+            special_use: false,
+            total: 0,
+            unread: 0,
+        }
+    }
+
+    #[test]
+    fn resolve_matches_a_path_by_case_only_when_one_path_fits() {
+        let account = [
+            listed("INBOX", MailboxRole::Inbox),
+            listed("Receipts", MailboxRole::Other),
+            listed("Travel", MailboxRole::Other),
+            listed("travel", MailboxRole::Other),
+        ];
+        let resolved = |name: &str| resolve(name, &account).map(|path| path.as_str().to_owned());
+        assert_eq!(resolved("Receipts").as_deref(), Some("Receipts"), "exact");
+        assert_eq!(
+            resolved("receipts").as_deref(),
+            Some("Receipts"),
+            "the one path that differs only by case"
+        );
+        assert_eq!(resolved("RECEIPTS").as_deref(), Some("Receipts"));
+        assert_eq!(resolved("Travel").as_deref(), Some("Travel"), "exact wins");
+        assert_eq!(resolved("travel").as_deref(), Some("travel"), "exact wins");
+        assert_eq!(
+            resolved("TRAVEL"),
+            None,
+            "two paths differ only by case, so no guess"
+        );
+        assert_eq!(resolved("Invoices"), None, "no such mailbox");
     }
 
     #[tokio::test]

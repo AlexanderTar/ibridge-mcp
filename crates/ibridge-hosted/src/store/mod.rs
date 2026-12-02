@@ -154,6 +154,8 @@ pub struct CallSecret {
     pub grant_id: GrantId,
     /// Account the password belongs to.
     pub apple_id: AppleId,
+    /// The account's row id in this database. Safe to log: it says nothing about the address.
+    pub account_id: i64,
     /// App-specific password. Zeroized on drop.
     pub secret: SecretString,
     /// Scope stored for this grant.
@@ -695,6 +697,7 @@ struct Hit {
     scope: String,
     services: Option<String>,
     apple_id: String,
+    account_id: i64,
     suspended: bool,
 }
 
@@ -876,6 +879,7 @@ fn opened(hit: &Hit, access: &str) -> Result<CallSecret, StoreError> {
     Ok(CallSecret {
         grant_id: GrantId(grant),
         apple_id: AppleId::try_from(hit.apple_id.as_str()).map_err(internal)?,
+        account_id: hit.account_id,
         secret,
         scope: Scope::parse(&hit.scope)?,
         services: services_of(hit)?,
@@ -963,7 +967,8 @@ async fn load<'e>(db: impl sqlx::SqliteExecutor<'e>, token: &str) -> Result<Hit,
                 seals.nonce AS nonce, seals.ciphertext AS ciphertext,
                 seals.expires_at AS expires_at, grants.status AS status, grants.scope AS scope,
                 grants.services AS services,
-                accounts.apple_id AS apple_id, accounts.suspended AS suspended
+                accounts.id AS account_id, accounts.apple_id AS apple_id,
+                accounts.suspended AS suspended
          FROM seals
          JOIN grants ON grants.id = seals.grant_id
          JOIN accounts ON accounts.id = grants.account_id
@@ -992,6 +997,7 @@ fn hit_from(row: &SqliteRow) -> Result<Hit, sqlx::Error> {
         scope: row.try_get("scope")?,
         services: row.try_get("services")?,
         apple_id: row.try_get("apple_id")?,
+        account_id: row.try_get("account_id")?,
         suspended: row.try_get::<i64, _>("suspended")? != 0,
     })
 }

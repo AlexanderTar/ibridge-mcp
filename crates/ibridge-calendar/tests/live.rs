@@ -71,6 +71,10 @@ fn nonce() -> String {
 
 #[tokio::test]
 #[ignore = "live: needs IBRIDGE_LIVE=1 and the test account file"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one live smoke test: create, read and delete in order, with cleanup after each step"
+)]
 async fn live_calendar_smoke() {
     let credentials = account().await;
     let cleanup = DavClient::new(copy(&credentials)).expect("DAV client");
@@ -98,7 +102,8 @@ async fn live_calendar_smoke() {
             },
         )
         .await
-        .expect("create the marker event");
+        .expect("create the marker event")
+        .path;
     let listed = provider
         .list_events(&EventQuery {
             calendars: vec![calendar.path.clone()],
@@ -154,7 +159,8 @@ async fn live_calendar_smoke() {
             },
         )
         .await
-        .expect("create the marker reminder");
+        .expect("create the marker reminder")
+        .path;
     let page = provider.list(Some(&list.path), CompletedFilter::All).await;
     let got = provider.get(&path).await;
     let removed = match &got {

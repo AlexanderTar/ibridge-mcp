@@ -103,7 +103,19 @@ pub struct FakeScript {
     pub attachment_messages: bool,
     /// Size of the decoded PNG in UID 82. It needs `attachment_messages`.
     pub oversize_image: Option<usize>,
+    /// Commands, by name (`SELECT`, `SEARCH`, `FETCH`, `STORE`, `MOVE`, `COPY`), that answer a
+    /// clean tagged `NO` whose text is [`REFUSAL_TEXT`], the way iCloud refuses a request.
+    pub refuse: Vec<&'static str>,
+    /// The server closes the connection when this command (`SEARCH`, `FETCH`, ...) arrives,
+    /// without answering it.
+    pub drop_on: Option<&'static str>,
+    /// The server reads this command (`APPEND`, `SEARCH`, ...) and then never answers it, and
+    /// keeps the connection open. The command is recorded in [`FakeImap::commands`] first.
+    pub stall_on: Option<&'static str>,
 }
+
+/// The text of a refusal from [`FakeScript::refuse`]. A client must never pass it on.
+pub const REFUSAL_TEXT: &str = "refusal text that stays on the server";
 
 #[derive(Debug)]
 struct Observed {
@@ -275,6 +287,9 @@ async fn serve(
                 if consumed == 0 {
                     break;
                 }
+                if script.drop_on == Some(command.name()) {
+                    break;
+                }
                 let raw = String::from_utf8_lossy(&buf[..consumed]).into_owned();
                 let reply = command_reply(
                     &command,
@@ -284,6 +299,9 @@ async fn serve(
                     &mut next_uid,
                     &observed,
                 );
+                if script.stall_on == Some(command.name()) {
+                    std::future::pending::<()>().await;
+                }
                 buf.drain(..consumed);
                 Some(reply)
             }
@@ -403,6 +421,8 @@ fn command_reply(
     };
     if fail_append {
         tagged(Status::no(Some(command.tag.clone()), None, "append failed").expect("no text"))
+    } else if script.refuse.contains(&command.name()) {
+        tagged(Status::no(Some(command.tag.clone()), None, REFUSAL_TEXT).expect("no text"))
     } else {
         let mut reply = appended_uid.map_or_else(
             || encode_reply(command, script, selected),
@@ -573,6 +593,14 @@ fn encode_reply(command: &Command<'_>, script: &FakeScript, selected: &str) -> V
             tagged(Status::no(Some(tag.clone()), None, "no status").expect("status text"))
         }
         CommandBody::Status { mailbox, .. } => status_reply(tag, mailbox),
+        CommandBody::Select { mailbox } if !mailbox_exists(&mailbox_name(mailbox), script) => {
+            tagged(Status::no(Some(tag.clone()), None, "no such mailbox").expect("no text"))
+        }
+        CommandBody::Move { mailbox, .. } | CommandBody::Copy { mailbox, .. }
+            if !mailbox_exists(&mailbox_name(mailbox), script) =>
+        {
+            tagged(Status::no(Some(tag.clone()), None, "no such mailbox").expect("no text"))
+        }
         CommandBody::Select { .. } => select_reply(tag, selected, script),
         CommandBody::Search { .. } if script.throttle_search => throttled(tag),
         CommandBody::Search { .. } if selected == "INBOX" => search_reply(tag, &inbox_uids(script)),
@@ -620,6 +648,13 @@ const MAILBOXES: &[(&str, Option<&str>, u32, u32)] = &[
     ("Archive", Some("Archive"), 0, 0),
     ("Notes", None, 0, 0),
 ];
+
+/// Whether the server has a mailbox with exactly this name. iCloud's names are case
+/// sensitive, and a `SELECT`, `MOVE` or `COPY` of any other name answers a clean `NO`.
+fn mailbox_exists(name: &str, script: &FakeScript) -> bool {
+    MAILBOXES.iter().any(|(known, _, _, _)| *known == name)
+        || (script.archive_name_shadow && name == "Archived Messages")
+}
 
 fn list_reply(tag: &Tag<'_>, script: &FakeScript) -> Vec<u8> {
     let mut bytes = Vec::new();

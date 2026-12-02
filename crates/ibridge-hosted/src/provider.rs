@@ -365,7 +365,12 @@ impl<B: Backend> AccountCache<B> {
         })
     }
 
-    fn build(&self, apple_id: &AppleId, services: &Services) -> Entry<AccountServer<B>> {
+    fn build(
+        &self,
+        apple_id: &AppleId,
+        account_id: i64,
+        services: &Services,
+    ) -> Entry<AccountServer<B>> {
         let providers = self.backend.open(apple_id);
         let status = |reason: &Option<String>| {
             reason
@@ -394,9 +399,12 @@ impl<B: Backend> AccountCache<B> {
             } else {
                 IbridgeServer::read_only(account.clone(), Arc::clone(&providers.mail))
             };
+            // Failures are logged under the database id: a log reader holding a list of
+            // addresses cannot match it to one.
             let mut inner = base
                 .with_calendar(Arc::clone(&providers.calendar))
-                .with_contacts(Arc::clone(&providers.contacts));
+                .with_contacts(Arc::clone(&providers.contacts))
+                .with_log_ref(account_id.to_string());
             // A service the sign-in found off lists no tools; `account_status` says why.
             if services.mail.is_some() {
                 inner = inner.without_mail();
@@ -439,7 +447,7 @@ impl<B: Backend> ServerSource for AccountCache<B> {
         entries.retain(|_, entry| !entry.gate.expired(self.idle));
         let entry = entries
             .entry((call.apple_id().clone(), call.services().clone()))
-            .or_insert_with(|| self.build(call.apple_id(), call.services()));
+            .or_insert_with(|| self.build(call.apple_id(), call.account_id(), call.services()));
         entry.gate.touch();
         Arc::clone(&entry.servers)
     }
@@ -1117,6 +1125,76 @@ mod tests {
             succeeded(&other),
             "revocation is per grant: another grant of the account still works: {other}"
         );
+    }
+
+    /// Collects what a JSON log subscriber writes.
+    #[derive(Clone, Default)]
+    struct LogSink(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl io::Write for LogSink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl tracing_subscriber::fmt::MakeWriter<'_> for LogSink {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// The account each failed tool call from `bearer` logs, as the log line has it.
+    async fn failure_log_of(rig: &Rig, bearer: &str) -> String {
+        let sink = LogSink::default();
+        let subscriber = crate::logging::json_subscriber(sink.clone(), tracing::Level::INFO);
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let message = list_mailboxes(&rig.app, bearer).await;
+        assert!(!succeeded(&message), "the call fails: {message}");
+        let bytes = sink
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let text = String::from_utf8(bytes).expect("utf8 logs");
+        let failed: Vec<Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|line| line["fields"]["message"] == json!("tool call failed"))
+            .collect();
+        assert_eq!(failed.len(), 1, "one failure event, got:\n{text}");
+        assert!(
+            !text.contains("ada@icloud.com") && !text.contains("grace@icloud.com"),
+            "an address reached the log:\n{text}"
+        );
+        failed[0]["fields"]["account"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the event names the account, got:\n{text}"))
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_failed_call_logs_the_account_by_its_database_id() {
+        let script = FakeScript {
+            accepts_password: Some("pw-current".to_owned()),
+            ..FakeScript::default()
+        };
+        let rig = rig(script, None, Duration::from_mins(5)).await;
+        let ada = token(&rig.store, "ada@icloud.com", "pw-stale", Scope::ReadWrite).await;
+        let grace = token(&rig.store, "grace@icloud.com", "pw-stale", Scope::ReadWrite).await;
+
+        // The first two rows of an empty database: nothing an address list can be matched to.
+        assert_eq!(failure_log_of(&rig, &ada).await, "1");
+        assert_eq!(failure_log_of(&rig, &grace).await, "2");
     }
 
     #[tokio::test]

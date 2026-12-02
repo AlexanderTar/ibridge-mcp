@@ -36,6 +36,6 @@ pub use dto::{
     SaveAttachmentParams, SearchParams, SendParams,
 };
 pub use error_map::{MappedError, map_core_error};
-pub use failure_log::{log_failure, log_failure_kind, logged, tool_label};
+pub use failure_log::{CallContext, log_failure, log_failure_kind, logged, logged_for, tool_label};
 pub use handler::IbridgeServer;
 pub use mail_api::{MailApi, MailBody, MailDest, MailHitPage, MailPart, SentMail, Unsubscribed};

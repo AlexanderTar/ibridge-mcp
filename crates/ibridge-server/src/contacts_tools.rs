@@ -4,8 +4,8 @@
 
 use ibridge_core::{
     CalendarProvider, Contact, ContactDraft, ContactList, ContactQuery, ContactUpdate,
-    ContactsProvider, CoreError, ETag, GroupChange, LabeledValue, RemindersProvider, ResourcePath,
-    encode_resource,
+    ContactsProvider, CoreError, Created, ETag, GroupChange, LabeledValue, RemindersProvider,
+    ResourcePath, encode_resource,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ErrorData};
@@ -18,7 +18,7 @@ use crate::contacts_dto::{
     ContactListOut, ContactOut, CreateContactParams, GroupOut, LabeledOut, MembershipOut,
     SearchContactsParams, SetGroupMembershipParams, UpdateContactParams,
 };
-use crate::handler::{IbridgeServer, mapped, page_limit, respond};
+use crate::handler::{IbridgeServer, created_summary, mapped, page_limit, respond};
 use crate::mail_api::MailApi;
 use crate::sanitize::strip_hidden;
 
@@ -57,7 +57,7 @@ impl ContactsProvider for NoContacts {
     async fn get(&self, _path: &ResourcePath) -> Result<Contact, CoreError> {
         off()
     }
-    async fn create(&self, _draft: &ContactDraft) -> Result<ResourcePath, CoreError> {
+    async fn create(&self, _draft: &ContactDraft) -> Result<Created, CoreError> {
         off()
     }
     async fn update(
@@ -190,13 +190,13 @@ where
             phones: params.phones,
         };
         let _permit = self.permit().await?;
-        let path = try_contacts!(self.contacts.create(&draft).await);
+        let created = try_contacts!(self.contacts.create(&draft).await);
         respond(
             &WriteOut {
-                id: encode_resource(&path),
-                etag: None,
+                id: encode_resource(&created.path),
+                etag: created.etag.as_ref().map(|etag| etag.as_str().to_owned()),
             },
-            "contact created".to_owned(),
+            created_summary("contact", &created),
         )
     }
 

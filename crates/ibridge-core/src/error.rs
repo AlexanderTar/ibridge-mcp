@@ -77,6 +77,9 @@ pub enum CoreError {
     /// The host is not on the iCloud allowlist.
     #[error("host not allowed")]
     HostNotAllowed,
+    /// An event operation named a reminders list, which holds no events.
+    #[error("this is a reminders list, not a calendar")]
+    NotACalendar,
     /// A tool or caller passed a value the provider cannot use.
     ///
     /// The string is a safe message for the user, never a secret or raw server text.

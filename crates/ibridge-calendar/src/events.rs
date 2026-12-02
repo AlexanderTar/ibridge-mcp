@@ -330,10 +330,7 @@ fn choose_collections<'a>(
             if found.holds_events {
                 Ok(found)
             } else {
-                Err(CoreError::InvalidInput(
-                    "this is a reminders list, not a calendar; use reminders_list to read its reminders"
-                        .to_owned(),
-                ))
+                Err(CoreError::NotACalendar)
             }
         })
         .collect()
@@ -512,12 +509,10 @@ mod tests {
             .list_events(&query)
             .await
             .expect_err("a reminders list holds no events");
-        let CoreError::InvalidInput(message) = &error else {
-            panic!("a reminders list is bad input, not a missing calendar, got {error:?}");
-        };
-        assert!(
-            message.contains("reminders_list"),
-            "the error names the tool to use, got {message}"
+        assert_eq!(
+            error,
+            CoreError::NotACalendar,
+            "a reminders list is not a calendar, and not a missing one"
         );
         query.calendars = vec![ResourcePath::try_from("nowhere/").expect("path")];
         let missing = provider

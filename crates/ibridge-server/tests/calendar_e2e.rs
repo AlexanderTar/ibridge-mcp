@@ -174,7 +174,14 @@ impl CalendarProvider for Fake {
         ])
     }
 
-    async fn list_events(&self, _query: &EventQuery) -> Result<EventList, CoreError> {
+    async fn list_events(&self, query: &EventQuery) -> Result<EventList, CoreError> {
+        if query
+            .calendars
+            .iter()
+            .any(|calendar| calendar == &path("tasks/"))
+        {
+            return Err(CoreError::NotACalendar);
+        }
         let skipped = locked(&self.skipped).clone();
         Ok(EventList {
             events: locked(&self.events).clone(),
@@ -519,6 +526,32 @@ async fn calendar_read_tools_say_where_the_text_comes_from() {
             "{name} names the source of the text, got {description:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn listing_events_of_a_reminders_list_is_a_tool_error_pointing_to_reminders_list() {
+    let client = connect(
+        IbridgeServer::read_write(account(), Arc::new(NoMail))
+            .with_calendar(Arc::new(Fake::seeded())),
+    )
+    .await;
+    let mut params = CallToolRequestParams::new("calendar_list_events");
+    params.arguments = serde_json::json!({
+        "calendars": [ibridge_core::encode_resource(&path("tasks/"))],
+        "start": "2026-11-16T00:00:00Z",
+        "end": "2026-11-17T00:00:00Z",
+    })
+    .as_object()
+    .cloned();
+    let result = client
+        .call_tool(params)
+        .await
+        .expect("a reminders list is a tool error, not a protocol error");
+    assert_eq!(result.is_error, Some(true), "got {result:?}");
+    assert!(
+        text_of(&result).contains("reminders_list"),
+        "the error names the tool to use, got {result:?}"
+    );
 }
 
 #[tokio::test]

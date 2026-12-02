@@ -156,9 +156,9 @@ pub struct MailSearch {
     pub subject: Option<String>,
     /// Body or subject contains this text.
     pub text: Option<String>,
-    /// Messages on or after this ISO-8601 date.
+    /// Messages on or after this date: `YYYY-MM-DD` or an RFC 3339 timestamp.
     pub since: Option<String>,
-    /// Messages before this ISO-8601 date.
+    /// Messages before this date: `YYYY-MM-DD` or an RFC 3339 timestamp.
     pub before: Option<String>,
     /// When true, only unseen messages.
     pub unread_only: bool,

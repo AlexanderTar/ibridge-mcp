@@ -121,8 +121,12 @@ impl Capture {
 }
 
 fn account() -> AccountSnapshot {
+    account_of("ada@icloud.com")
+}
+
+fn account_of(apple_id: &str) -> AccountSnapshot {
     AccountSnapshot {
-        apple_id: AppleId::try_from("ada@icloud.com").expect("apple id"),
+        apple_id: AppleId::try_from(apple_id).expect("apple id"),
         mail: ServiceStatus::On,
         calendar: ServiceStatus::On,
         contacts: ServiceStatus::On,
@@ -132,7 +136,11 @@ fn account() -> AccountSnapshot {
 type Client = RunningService<RoleClient, ()>;
 
 async fn connect(error: CoreError) -> Client {
-    let server = IbridgeServer::read_write(account(), Arc::new(Failing(error)));
+    connect_as(account(), error).await
+}
+
+async fn connect_as(account: AccountSnapshot, error: CoreError) -> Client {
+    let server = IbridgeServer::read_write(account, Arc::new(Failing(error)));
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
         let running = server.serve(server_io).await.expect("server starts");
@@ -220,15 +228,15 @@ async fn an_internal_error_logs_the_provider_failure_kind() {
     let capture = Capture::default();
     let _guard =
         tracing::subscriber::set_default(tracing_subscriber::registry().with(capture.clone()));
-    let client = connect(CoreError::Network).await;
+    let client = connect(CoreError::Protocol("unexpected reply".to_owned())).await;
     call(&client, "mail_list_mailboxes", serde_json::json!({}))
         .await
-        .expect_err("a network failure on a read is an internal error");
+        .expect_err("an unexpected protocol failure on a read is an internal error");
 
     let logged = failures(&capture);
     assert_eq!(logged.len(), 1, "got {logged:?}");
     assert_eq!(logged[0].fields["tool"], "mail_list_mailboxes");
-    assert_eq!(logged[0].fields["kind"], "network");
+    assert_eq!(logged[0].fields["kind"], "protocol");
 }
 
 #[tokio::test]
@@ -273,4 +281,74 @@ async fn a_message_id_is_not_logged_with_the_failure() {
         "the id reached the log: {everything}"
     );
     assert_eq!(failures(&capture)[0].fields["kind"], "not_found");
+}
+
+/// One failed `mail_search` call from `apple_id`, with the arguments set, and the one event
+/// it logged.
+async fn failed_search(apple_id: &str, arguments: serde_json::Value) -> (Logged, String) {
+    let capture = Capture::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(capture.clone()));
+    let client = connect_as(account_of(apple_id), CoreError::Network).await;
+    let result = call(&client, "mail_search", arguments).await;
+    assert!(
+        result.is_err() || result.is_ok_and(|done| done.is_error == Some(true)),
+        "the call fails"
+    );
+    let mut logged = failures(&capture);
+    assert_eq!(logged.len(), 1, "one event per failed call, got {logged:?}");
+    (logged.remove(0), format!("{:?}", capture.events()))
+}
+
+#[tokio::test]
+async fn a_failure_names_the_account_and_the_arguments_that_were_set() {
+    let call_with = serde_json::json!({
+        "from": "private-person@example.com",
+        "subject": "salary-subject-line",
+        "limit": 5000,
+        "hunter2": "an argument the tool does not have",
+    });
+    let (event, everything) = failed_search("ada@icloud.com", call_with.clone()).await;
+    let (again, _) = failed_search("ada@icloud.com", call_with).await;
+    let (other, _) = failed_search("grace@icloud.com", serde_json::json!({ "limit": 5000 })).await;
+
+    let account = event.fields.get("account").map(String::as_str);
+    assert!(
+        account.is_some_and(|reference| !reference.is_empty()),
+        "the event names the account, got {:?}",
+        event.fields
+    );
+    assert_eq!(
+        account,
+        again.fields.get("account").map(String::as_str),
+        "the same account is the same reference in every call"
+    );
+    assert_ne!(
+        account,
+        other.fields.get("account").map(String::as_str),
+        "another account is another reference"
+    );
+    assert_eq!(
+        event.fields.get("arguments").map(String::as_str),
+        Some("from,limit,subject"),
+        "the event lists the names of the arguments the tool has and the caller set"
+    );
+    assert_eq!(
+        other.fields.get("arguments").map(String::as_str),
+        Some("limit")
+    );
+    for secret in [
+        "private-person",
+        "salary-subject-line",
+        "5000",
+        "hunter2",
+        "ada@",
+        "grace@",
+        "icloud.com",
+    ] {
+        assert!(
+            !everything.contains(secret),
+            "{secret} reached the log: {everything}"
+        );
+    }
 }

@@ -75,7 +75,7 @@ impl<C: Connect> Lease<'_, C> {
     /// Ends a call and hands `outcome` through. The session goes back to the pool only
     /// when its stream is still good. A reply the parser rejected or a network failure
     /// leaves the stream ended (async-imap stops reading for good), so the lease is
-    /// dropped and the next call logs in again. A tagged `NO` or `BAD` (`Protocol`,
+    /// dropped and the next call logs in again. A tagged `NO` or `BAD` (`Refused`,
     /// `RateLimited`) leaves the stream fine.
     pub(super) fn settle<T>(self, outcome: Result<T, CoreError>) -> Result<T, CoreError> {
         if !self.broken && !matches!(outcome, Err(CoreError::Network)) {
@@ -308,6 +308,7 @@ pub(super) fn map_command(error: &ImapError) -> CoreError {
     }
     match error {
         ImapError::Io(_) | ImapError::ConnectionLost => CoreError::Network,
+        ImapError::No(_) | ImapError::Bad(_) => CoreError::Refused,
         _ => CoreError::Protocol("imap command failed".to_owned()),
     }
 }
@@ -327,8 +328,9 @@ pub(super) struct Checked {
 /// # Errors
 ///
 /// Returns [`CoreError::RateLimited`] when the tagged status mentions `THROTTLED`,
-/// [`CoreError::Network`] when the stream ends, and [`CoreError::Protocol`] for any
-/// other failed status. Server text is not copied into the error.
+/// [`CoreError::Network`] when the stream ends, [`CoreError::Refused`] for a tagged `NO`
+/// or `BAD`, and [`CoreError::Protocol`] for anything else that failed. Server text is not
+/// copied into the error.
 pub(super) async fn run_checked<S>(
     session: &mut async_imap::Session<S>,
     command: &str,
@@ -384,7 +386,7 @@ pub(super) fn done_status(
     if rendered.to_ascii_uppercase().contains("THROTTLED") {
         return Err(CoreError::RateLimited { retry_after: None });
     }
-    Err(CoreError::Protocol("imap command failed".to_owned()))
+    Err(CoreError::Refused)
 }
 
 /// Whether `read_response` gave up on a line the parser rejects.

@@ -23,6 +23,8 @@ pub enum MappedError {
 /// calendar are tool errors that say what to do next. Authentication tells the user to
 /// run `ibridge login`. A send that never left and a send that may have gone out are
 /// different tool errors, and a rate limit says how long to wait.
+/// A refusal from iCloud and a lost connection are tool errors that say so and carry no
+/// server text.
 /// Every other failure is an internal error whose message drops protocol text.
 #[must_use]
 pub fn map_core_error(error: &CoreError) -> MappedError {
@@ -33,6 +35,10 @@ pub fn map_core_error(error: &CoreError) -> MappedError {
         CoreError::NotFound => {
             MappedError::Tool(Cow::Borrowed("not found; check the id and fetch it again"))
         }
+        CoreError::MailboxNotFound { available } => MappedError::Tool(Cow::Owned(format!(
+            "there is no mailbox with that name. This account's mailboxes are: {}. Use one of these paths exactly, or pass `role` (inbox, sent, drafts, trash, junk, archive or notes) instead of a mailbox name; mail_list_mailboxes lists them with their roles",
+            listed_paths(available)
+        ))),
         CoreError::NotACalendar => MappedError::Tool(Cow::Borrowed(
             "this is a reminders list, not a calendar; use reminders_list to read its reminders",
         )),
@@ -41,6 +47,12 @@ pub fn map_core_error(error: &CoreError) -> MappedError {
         }
         CoreError::Forbidden => MappedError::Tool(Cow::Borrowed(
             "iCloud refused this change; the calendar or address book may be read-only, or the item may not be valid",
+        )),
+        CoreError::Refused => MappedError::Tool(Cow::Borrowed(
+            "iCloud refused the request. Check the arguments, such as the mailbox and the message id, and fetch the message again if it may have moved; if it keeps failing, tell the user",
+        )),
+        CoreError::Network => MappedError::Tool(Cow::Borrowed(
+            "iBridge lost the connection to iCloud before the call finished. Try again shortly; if the call changed something, check its state before repeating it",
         )),
         CoreError::Auth => {
             MappedError::Tool(Cow::Borrowed("authentication failed; run ibridge login"))
@@ -66,6 +78,21 @@ pub fn map_core_error(error: &CoreError) -> MappedError {
         // Protocol text, and every other provider failure, stay off the wire.
         _ => MappedError::Rpc(ErrorData::internal_error("internal error", None)),
     }
+}
+
+/// The mailbox paths a model can choose from, as one line. A very long list is cut.
+fn listed_paths(paths: &[ibridge_core::MailboxPath]) -> String {
+    const MOST: usize = 50;
+    let mut line = paths
+        .iter()
+        .take(MOST)
+        .map(ibridge_core::MailboxPath::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if paths.len() > MOST {
+        line.push_str(", and more");
+    }
+    line
 }
 
 #[cfg(test)]
@@ -121,14 +148,6 @@ mod tests {
             !unknown.chars().any(|ch| ch.is_ascii_digit()),
             "an unknown wait names no number, got {unknown}"
         );
-    }
-
-    #[test]
-    fn network_failure_stays_a_generic_internal_error() {
-        let MappedError::Rpc(data) = map_core_error(&CoreError::Network) else {
-            panic!("a network failure outside a send is an internal error");
-        };
-        assert_eq!(data.code, ErrorCode::INTERNAL_ERROR);
     }
 
     #[test]

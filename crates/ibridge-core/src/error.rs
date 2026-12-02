@@ -4,6 +4,8 @@
 
 use std::time::Duration;
 
+use crate::mail::MailboxPath;
+
 /// A domain value failed validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -50,12 +52,25 @@ pub enum CoreError {
     /// The network failed before a protocol result arrived.
     #[error("network error")]
     Network,
+    /// The server answered a command with a clean tagged `NO` or `BAD`: it understood the
+    /// request and refused it. The server's own text is dropped, because it can carry mail
+    /// data.
+    #[error("refused by the server")]
+    Refused,
     /// A protocol failure. The string is not part of [`Display`].
     #[error("protocol error")]
     Protocol(String),
     /// The mailbox, message or resource does not exist.
     #[error("not found")]
     NotFound,
+    /// No mailbox has the name the caller gave, and none of the known nicknames fits it.
+    ///
+    /// `available` is every mailbox path the account has, so the caller can pick one.
+    #[error("mailbox not found")]
+    MailboxNotFound {
+        /// The account's mailbox paths.
+        available: Vec<MailboxPath>,
+    },
     /// A conditional write lost a race with another client.
     #[error("conflict")]
     Conflict,
@@ -111,8 +126,10 @@ impl CoreError {
         match self {
             Self::Auth => "auth",
             Self::Network => "network",
+            Self::Refused => "refused",
             Self::Protocol(_) => "protocol",
             Self::NotFound => "not_found",
+            Self::MailboxNotFound { .. } => "mailbox_not_found",
             Self::Conflict => "conflict",
             Self::Forbidden => "forbidden",
             Self::RateLimited { .. } => "rate_limited",

@@ -2,13 +2,19 @@
 
 //! One log event for every failed tool call.
 //!
-//! The event names the tool and the kind of failure and nothing else: no address, no
-//! password, no body, no server text. Tool arguments and results never reach it.
+//! The event names the tool and the kind of failure, which account the call was for and
+//! which arguments the caller set: no address, no password, no body, no server text. The
+//! account is a short hash of the Apple ID, the same in every call, so a failure can be tied
+//! to an account without the log holding the address. The arguments are their names only,
+//! and only names the tool declares, since a caller chooses the rest. Argument values and
+//! results never reach it.
 
 use std::cell::Cell;
 use std::future::Future;
 
-use rmcp::model::{CallToolResponse, ErrorCode, ErrorData};
+use ibridge_core::AppleId;
+use rmcp::model::{CallToolResponse, ErrorCode, ErrorData, JsonObject, Tool};
+use sha2::{Digest as _, Sha256};
 use tracing::Instrument;
 
 tokio::task_local! {
@@ -20,6 +26,52 @@ tokio::task_local! {
 /// [`logged`] has nowhere to note it.
 pub(crate) fn note_kind(kind: &'static str) {
     let _ = KIND.try_with(|cell| cell.set(Some(kind)));
+}
+
+/// What a failure event says about a call besides its tool and kind. The default says
+/// nothing, for a failure that happens before the call reaches an account.
+#[derive(Debug, Clone, Default)]
+pub struct CallContext {
+    /// A short hash of the Apple ID. Empty when unknown.
+    account: String,
+    /// Comma-separated names of the declared arguments the caller set, in order.
+    arguments: String,
+}
+
+impl CallContext {
+    /// The context of a call to `tool` for `apple_id` with `given` arguments. `tool` is
+    /// `None` for a tool that does not exist, which has no arguments to name.
+    #[must_use]
+    pub fn new(apple_id: &AppleId, tool: Option<&Tool>, given: Option<&JsonObject>) -> Self {
+        let declared = tool.and_then(|tool| tool.input_schema.get("properties")?.as_object());
+        let mut names: Vec<&str> = given
+            .into_iter()
+            .flatten()
+            .filter(|(name, value)| {
+                !value.is_null() && declared.is_some_and(|d| d.contains_key(*name))
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        Self {
+            account: account_ref(apple_id),
+            arguments: names.join(","),
+        }
+    }
+}
+
+/// A stable, non-secret reference to an account: the first 6 bytes of the SHA-256 of the
+/// Apple ID, in hex. It is the same in every call and process, so failures of one account
+/// group together; it does not hold the address, though anyone who can guess an address can
+/// check it against this.
+fn account_ref(apple_id: &AppleId) -> String {
+    use std::fmt::Write as _;
+
+    let digest = Sha256::digest(format!("ibridge account {}", apple_id.as_str()));
+    digest.iter().take(6).fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
 }
 
 /// A tool name that is safe to log: lowercase letters, digits and underscores, at most 64
@@ -46,6 +98,22 @@ pub async fn logged<F>(tool: &str, call: F) -> Result<CallToolResponse, ErrorDat
 where
     F: Future<Output = Result<CallToolResponse, ErrorData>>,
 {
+    logged_for(tool, &CallContext::default(), call).await
+}
+
+/// [`logged`], with the account and the argument names of `context` on the event.
+///
+/// # Errors
+///
+/// Returns what `call` returns, unchanged.
+pub async fn logged_for<F>(
+    tool: &str,
+    context: &CallContext,
+    call: F,
+) -> Result<CallToolResponse, ErrorData>
+where
+    F: Future<Output = Result<CallToolResponse, ErrorData>>,
+{
     let span = tracing::info_span!("call_tool", tool = tool_label(tool));
     KIND.scope(Cell::new(None), async {
         let result = call.await;
@@ -58,7 +126,7 @@ where
             Ok(_) => None,
         };
         if let Some(class) = class {
-            log_failure_kind(tool, noted.unwrap_or(class));
+            log_failure_in(tool, context, noted.unwrap_or(class));
         }
         result
     })
@@ -74,7 +142,22 @@ pub fn log_failure(tool: &str, error: &ErrorData) {
 /// Logs a failure of a kind the caller names, such as a call refused for want of a plan.
 /// `kind` is a fixed word, never text from a caller or a server.
 pub fn log_failure_kind(tool: &str, kind: &'static str) {
-    tracing::warn!(tool = tool_label(tool), kind, "tool call failed");
+    log_failure_in(tool, &CallContext::default(), kind);
+}
+
+fn log_failure_in(tool: &str, context: &CallContext, kind: &'static str) {
+    let tool = tool_label(tool);
+    if context.account.is_empty() {
+        tracing::warn!(tool, kind, "tool call failed");
+    } else {
+        tracing::warn!(
+            tool,
+            kind,
+            account = context.account.as_str(),
+            arguments = context.arguments.as_str(),
+            "tool call failed"
+        );
+    }
 }
 
 fn rpc_class(error: &ErrorData) -> &'static str {

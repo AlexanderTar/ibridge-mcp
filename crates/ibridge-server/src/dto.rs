@@ -12,10 +12,13 @@ fn default_page_limit() -> u32 {
 /// Arguments for `mail_search`.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct SearchParams {
-    /// Mailbox path. Omit to use `role` or the inbox.
+    /// Mailbox path from `mail_list_mailboxes`. A name that differs only in case, or a common
+    /// nickname such as Sent, Trash or Spam, is matched to the right mailbox; a name that
+    /// matches none is an error that lists the real paths. Prefer `role`. Omit both to use
+    /// the inbox.
     #[serde(default)]
     pub mailbox: Option<String>,
-    /// Well-known role: inbox, sent, drafts, trash, junk, archive, notes.
+    /// Well-known role, in any case: inbox, sent, drafts, trash, junk, archive, notes.
     #[serde(default)]
     pub role: Option<String>,
     /// From header contains this text.
@@ -30,10 +33,12 @@ pub struct SearchParams {
     /// Body or subject contains this text.
     #[serde(default)]
     pub text: Option<String>,
-    /// Messages on or after this date.
+    /// Messages on or after this date: `YYYY-MM-DD`, or an RFC 3339 timestamp such as
+    /// `2026-11-01T00:00:00Z`, whose date is used as written.
     #[serde(default)]
     pub since: Option<String>,
-    /// Messages before this date.
+    /// Messages before this date: `YYYY-MM-DD`, or an RFC 3339 timestamp such as
+    /// `2026-11-01T00:00:00Z`, whose date is used as written.
     #[serde(default)]
     pub before: Option<String>,
     /// When set, only unseen messages.
@@ -147,10 +152,13 @@ pub struct SaveAttachmentParams {
 pub struct MoveParams {
     /// Opaque message id.
     pub id: String,
-    /// Mailbox path. Set this or `role`, not both.
+    /// Mailbox path from `mail_list_mailboxes`. A name that differs only in case, or a common
+    /// nickname such as Sent, Trash or Spam, is matched to the right mailbox; a name that
+    /// matches none is an error that lists the real paths. Set this or `role`, not both.
     #[serde(default)]
     pub mailbox: Option<String>,
-    /// Role: inbox, archive, trash, junk, sent, drafts, or notes.
+    /// Role, in any case: inbox, archive, trash, junk, sent, drafts, or notes. Prefer it to a
+    /// mailbox path.
     #[serde(default)]
     pub role: Option<String>,
 }

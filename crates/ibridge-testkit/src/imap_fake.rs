@@ -573,6 +573,14 @@ fn encode_reply(command: &Command<'_>, script: &FakeScript, selected: &str) -> V
             tagged(Status::no(Some(tag.clone()), None, "no status").expect("status text"))
         }
         CommandBody::Status { mailbox, .. } => status_reply(tag, mailbox),
+        CommandBody::Select { mailbox } if !mailbox_exists(&mailbox_name(mailbox), script) => {
+            tagged(Status::no(Some(tag.clone()), None, "no such mailbox").expect("no text"))
+        }
+        CommandBody::Move { mailbox, .. } | CommandBody::Copy { mailbox, .. }
+            if !mailbox_exists(&mailbox_name(mailbox), script) =>
+        {
+            tagged(Status::no(Some(tag.clone()), None, "no such mailbox").expect("no text"))
+        }
         CommandBody::Select { .. } => select_reply(tag, selected, script),
         CommandBody::Search { .. } if script.throttle_search => throttled(tag),
         CommandBody::Search { .. } if selected == "INBOX" => search_reply(tag, &inbox_uids(script)),
@@ -620,6 +628,13 @@ const MAILBOXES: &[(&str, Option<&str>, u32, u32)] = &[
     ("Archive", Some("Archive"), 0, 0),
     ("Notes", None, 0, 0),
 ];
+
+/// Whether the server has a mailbox with exactly this name. iCloud's names are case
+/// sensitive, and a `SELECT`, `MOVE` or `COPY` of any other name answers a clean `NO`.
+fn mailbox_exists(name: &str, script: &FakeScript) -> bool {
+    MAILBOXES.iter().any(|(known, _, _, _)| *known == name)
+        || (script.archive_name_shadow && name == "Archived Messages")
+}
 
 fn list_reply(tag: &Tag<'_>, script: &FakeScript) -> Vec<u8> {
     let mut bytes = Vec::new();

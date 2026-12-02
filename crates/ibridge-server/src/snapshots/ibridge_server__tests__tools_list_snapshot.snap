@@ -467,7 +467,7 @@ expression: tools
         },
         "mailbox": {
           "default": null,
-          "description": "Mailbox path. Set this or `role`, not both.",
+          "description": "Mailbox path from `mail_list_mailboxes`. A name that differs only in case, or a common\nnickname such as Sent, Trash or Spam, is matched to the right mailbox; a name that\nmatches none is an error that lists the real paths. Set this or `role`, not both.",
           "type": [
             "string",
             "null"
@@ -475,7 +475,7 @@ expression: tools
         },
         "role": {
           "default": null,
-          "description": "Role: inbox, archive, trash, junk, sent, drafts, or notes.",
+          "description": "Role, in any case: inbox, archive, trash, junk, sent, drafts, or notes. Prefer it to a\nmailbox path.",
           "type": [
             "string",
             "null"
@@ -553,7 +553,7 @@ expression: tools
         },
         "mailbox": {
           "default": null,
-          "description": "Mailbox path. Omit to use `role` or the inbox.",
+          "description": "Mailbox path from `mail_list_mailboxes`. A name that differs only in case, or a common\nnickname such as Sent, Trash or Spam, is matched to the right mailbox; a name that\nmatches none is an error that lists the real paths. Prefer `role`. Omit both to use\nthe inbox.",
           "type": [
             "string",
             "null"
@@ -561,7 +561,7 @@ expression: tools
         },
         "role": {
           "default": null,
-          "description": "Well-known role: inbox, sent, drafts, trash, junk, archive, notes.",
+          "description": "Well-known role, in any case: inbox, sent, drafts, trash, junk, archive, notes.",
           "type": [
             "string",
             "null"

@@ -20,7 +20,8 @@ pub struct SearchPage {
     pub warnings: u32,
 }
 
-use super::pool::{Connect, ImapPool, map_command};
+use super::mailbox::select_resolving;
+use super::pool::{Connect, ImapPool};
 
 const DEFAULT_LIMIT: u32 = 25;
 const MAX_LIMIT: u32 = 100;
@@ -63,13 +64,8 @@ async fn search_with<C: Connect>(
     path: &MailboxPath,
 ) -> Result<SearchPage, CoreError> {
     let criteria = criteria(query)?;
-    let Some(session) = lease.session_mut() else {
-        return Err(CoreError::Network);
-    };
-    let selected = session
-        .select(path.as_str())
-        .await
-        .map_err(|error| map_command(&error))?;
+    let (selected, path) = select_resolving(lease, path).await?;
+    let path = &path;
     let validity = selected
         .uid_validity
         .ok_or_else(|| CoreError::Protocol("imap command failed".to_owned()))?;

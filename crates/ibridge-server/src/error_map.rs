@@ -33,6 +33,10 @@ pub fn map_core_error(error: &CoreError) -> MappedError {
         CoreError::NotFound => {
             MappedError::Tool(Cow::Borrowed("not found; check the id and fetch it again"))
         }
+        CoreError::MailboxNotFound { available } => MappedError::Tool(Cow::Owned(format!(
+            "there is no mailbox with that name. This account's mailboxes are: {}. Use one of these paths exactly, or pass `role` (inbox, sent, drafts, trash, junk, archive or notes) instead of a mailbox name; mail_list_mailboxes lists them with their roles",
+            listed_paths(available)
+        ))),
         CoreError::NotACalendar => MappedError::Tool(Cow::Borrowed(
             "this is a reminders list, not a calendar; use reminders_list to read its reminders",
         )),
@@ -66,6 +70,21 @@ pub fn map_core_error(error: &CoreError) -> MappedError {
         // Protocol text, and every other provider failure, stay off the wire.
         _ => MappedError::Rpc(ErrorData::internal_error("internal error", None)),
     }
+}
+
+/// The mailbox paths a model can choose from, as one line. A very long list is cut.
+fn listed_paths(paths: &[ibridge_core::MailboxPath]) -> String {
+    const MOST: usize = 50;
+    let mut line = paths
+        .iter()
+        .take(MOST)
+        .map(ibridge_core::MailboxPath::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if paths.len() > MOST {
+        line.push_str(", and more");
+    }
+    line
 }
 
 #[cfg(test)]

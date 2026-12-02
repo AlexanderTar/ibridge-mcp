@@ -4,6 +4,8 @@
 
 use std::time::Duration;
 
+use crate::mail::MailboxPath;
+
 /// A domain value failed validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -56,6 +58,14 @@ pub enum CoreError {
     /// The mailbox, message or resource does not exist.
     #[error("not found")]
     NotFound,
+    /// No mailbox has the name the caller gave, and none of the known nicknames fits it.
+    ///
+    /// `available` is every mailbox path the account has, so the caller can pick one.
+    #[error("mailbox not found")]
+    MailboxNotFound {
+        /// The account's mailbox paths.
+        available: Vec<MailboxPath>,
+    },
     /// A conditional write lost a race with another client.
     #[error("conflict")]
     Conflict,
@@ -113,6 +123,7 @@ impl CoreError {
             Self::Network => "network",
             Self::Protocol(_) => "protocol",
             Self::NotFound => "not_found",
+            Self::MailboxNotFound { .. } => "mailbox_not_found",
             Self::Conflict => "conflict",
             Self::Forbidden => "forbidden",
             Self::RateLimited { .. } => "rate_limited",

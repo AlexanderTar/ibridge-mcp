@@ -2,11 +2,12 @@
 
 //! Mailbox listing.
 
+use async_imap::error::Error as ImapError;
 use async_imap::imap_proto::{MailboxDatum, Response};
 use async_imap::types::NameAttribute;
 use ibridge_core::{CoreError, Mailbox, MailboxPath, MailboxRole};
 
-use super::pool::{Connect, ImapPool, map_command};
+use super::pool::{Connect, ImapPool, Lease, map_command};
 
 /// One mailbox, including whether its role came from a SPECIAL-USE attribute.
 pub(crate) struct ListedMailbox {
@@ -44,9 +45,106 @@ impl<C: Connect> ImapPool<C> {
     }
 }
 
-async fn list_with<C: Connect>(
-    lease: &mut super::pool::Lease<'_, C>,
-) -> Result<Vec<ListedMailbox>, CoreError> {
+/// The mailbox with `role`. A SPECIAL-USE mailbox wins over a user folder that only shares
+/// the name.
+pub(super) fn with_role(mailboxes: &[ListedMailbox], role: MailboxRole) -> Option<&ListedMailbox> {
+    mailboxes
+        .iter()
+        .find(|mailbox| mailbox.role == role && mailbox.special_use)
+        .or_else(|| mailboxes.iter().find(|mailbox| mailbox.role == role))
+}
+
+/// The role a well-known nickname stands for, in any case: what callers write for
+/// iCloud's `Sent Messages`, `Deleted Messages` and the rest.
+fn nickname_role(name: &str) -> Option<MailboxRole> {
+    let role = match name.trim().to_ascii_lowercase().as_str() {
+        "inbox" => MailboxRole::Inbox,
+        "sent" | "sent items" | "sent mail" | "sent messages" => MailboxRole::Sent,
+        "trash" | "bin" | "deleted" | "deleted items" | "deleted messages" => MailboxRole::Trash,
+        "junk" | "junk mail" | "junk e-mail" | "spam" => MailboxRole::Junk,
+        "drafts" | "draft" => MailboxRole::Drafts,
+        "archive" | "archives" => MailboxRole::Archive,
+        "notes" => MailboxRole::Notes,
+        _ => return None,
+    };
+    Some(role)
+}
+
+/// The mailbox a caller's `name` means: the exact path, else the one path that differs only
+/// by case, else the mailbox with the role a nickname stands for.
+fn resolve(name: &str, mailboxes: &[ListedMailbox]) -> Option<MailboxPath> {
+    if let Some(exact) = mailboxes
+        .iter()
+        .find(|mailbox| mailbox.path.as_str() == name)
+    {
+        return Some(exact.path.clone());
+    }
+    let mut same_letters = mailboxes
+        .iter()
+        .filter(|mailbox| mailbox.path.as_str().eq_ignore_ascii_case(name));
+    if let (Some(only), None) = (same_letters.next(), same_letters.next()) {
+        return Some(only.path.clone());
+    }
+    let role = nickname_role(name)?;
+    with_role(mailboxes, role).map(|mailbox| mailbox.path.clone())
+}
+
+/// Lists the account's mailboxes on `lease` and resolves `name` among them.
+///
+/// # Errors
+///
+/// Returns [`CoreError::MailboxNotFound`] with the real paths when nothing fits, and the
+/// listing's own error when it fails.
+pub(super) async fn resolve_listed<C: Connect>(
+    lease: &mut Lease<'_, C>,
+    name: &str,
+) -> Result<MailboxPath, CoreError> {
+    let mailboxes = list_with(lease).await?;
+    resolve(name, &mailboxes).ok_or_else(|| CoreError::MailboxNotFound {
+        available: mailboxes.into_iter().map(|mailbox| mailbox.path).collect(),
+    })
+}
+
+/// Selects the mailbox called `name`. A clean refusal means the account has no mailbox of
+/// exactly that name, so the account's list decides which one the caller meant, and that one
+/// is selected. Returns the selection and the path that was selected.
+///
+/// # Errors
+///
+/// Returns [`CoreError::MailboxNotFound`] when no mailbox fits `name`.
+pub(super) async fn select_resolving<C: Connect>(
+    lease: &mut Lease<'_, C>,
+    name: &MailboxPath,
+) -> Result<(async_imap::types::Mailbox, MailboxPath), CoreError> {
+    let Some(session) = lease.session_mut() else {
+        return Err(CoreError::Network);
+    };
+    let refused = match session.select(name.as_str()).await {
+        Ok(selected) => return Ok((selected, name.clone())),
+        Err(error) => error,
+    };
+    let mapped = map_command(&refused);
+    if !matches!(refused, ImapError::No(_) | ImapError::Bad(_))
+        || matches!(mapped, CoreError::RateLimited { .. })
+    {
+        return Err(mapped);
+    }
+    let resolved = resolve_listed(lease, name.as_str()).await?;
+    if resolved == *name {
+        // The mailbox exists, so the refusal was about something else.
+        return Err(mapped);
+    }
+    let Some(session) = lease.session_mut() else {
+        return Err(CoreError::Network);
+    };
+    let selected = session
+        .select(resolved.as_str())
+        .await
+        .map_err(|error| map_command(&error))?;
+    Ok((selected, resolved))
+}
+
+async fn list_with<C: Connect>(lease: &mut Lease<'_, C>) -> Result<Vec<ListedMailbox>, CoreError> {
     let mut found = Vec::new();
     let reply = lease
         .run("LIST \"\" *", |response| {

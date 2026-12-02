@@ -962,7 +962,7 @@ fn require_path(path: &str) -> Result<MailboxPath, ErrorData> {
 }
 
 fn parse_role(name: &str) -> Result<MailboxRole, ErrorData> {
-    match name {
+    match name.trim().to_ascii_lowercase().as_str() {
         "inbox" => Ok(MailboxRole::Inbox),
         "sent" => Ok(MailboxRole::Sent),
         "drafts" => Ok(MailboxRole::Drafts),

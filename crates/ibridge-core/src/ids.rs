@@ -238,7 +238,8 @@ impl fmt::Display for ETag {
 /// A collection-relative path: no scheme, no leading slash, no `.` or `..` segment.
 ///
 /// A single trailing slash is kept so a collection path can name a directory.
-/// Percent-encoded segments are decoded before the `.` / `..` check.
+/// Percent-encoded segments are decoded before the `.` / `..` check. A `%` that starts no
+/// escape, and a colon, are ordinary characters of a file name.
 fn is_relative_collection_path(value: &str) -> bool {
     if value.is_empty()
         || value.contains("://")
@@ -258,15 +259,18 @@ fn is_relative_collection_path(value: &str) -> bool {
 }
 
 fn valid_segment(segment: &str) -> bool {
-    let Some(decoded) = percent_decode(segment) else {
-        return false;
-    };
-    if decoded.is_empty() || decoded == "." || decoded == ".." {
+    if segment.is_empty() || segment == "." || segment == ".." {
         return false;
     }
-    !decoded
-        .chars()
-        .any(|c| c == '/' || c == '\\' || c == ':' || c.is_control())
+    // A path is the name iCloud gave the file, already decoded, so a `%` that does not
+    // start an escape is an ordinary character, and a colon is one too. A segment that
+    // does decode must not turn into a URL or a dot segment.
+    let Some(decoded) = percent_decode(segment) else {
+        return true;
+    };
+    !decoded.contains("://")
+        && !decoded.chars().any(|c| c == '\\' || c.is_control())
+        && decoded.split('/').all(|part| part != "." && part != "..")
 }
 
 fn percent_decode(segment: &str) -> Option<String> {

@@ -12,8 +12,8 @@ mod mail;
 pub use account::AppleId;
 pub use calendar::{
     Calendar, CalendarProvider, CompletedFilter, Event, EventDraft, EventList, EventQuery,
-    Reminder, ReminderDraft, ReminderList, ReminderPage, RemindersProvider, UPGRADED_LISTS_NOTE,
-    UpdateScope,
+    MAX_NAMED_SKIPS, Reminder, ReminderDraft, ReminderList, ReminderPage, RemindersProvider,
+    SkipReason, Skipped, UPGRADED_LISTS_NOTE, UpdateScope,
 };
 pub use contacts::{
     Contact, ContactDraft, ContactList, ContactQuery, ContactUpdate, ContactsProvider, GroupChange,
@@ -326,6 +326,32 @@ mod tests {
             );
         }
         assert!(ResourcePath::try_from("calendars/home/event.ics").is_ok());
+    }
+
+    #[test]
+    fn resource_path_keeps_a_name_that_holds_a_colon_or_a_percent_sign() {
+        // The path is the decoded name iCloud gave the file, so a `%` in it is a plain
+        // character and a name may hold a colon.
+        for path in [
+            "home/51197-1665691200@https:%2Fwww.example.co.uk.ics",
+            "home/100%.ics",
+            "home/a%zz.ics",
+        ] {
+            assert!(
+                ResourcePath::try_from(path).is_ok(),
+                "{path} is a real file name and must be kept"
+            );
+        }
+        for path in [
+            "home/x%2f..%2fy",
+            "home/https:%2F%2Fevil.example/a",
+            "home/a%5c..%5cb",
+        ] {
+            assert!(
+                ResourcePath::try_from(path).is_err(),
+                "{path} must still be rejected"
+            );
+        }
     }
 
     proptest! {

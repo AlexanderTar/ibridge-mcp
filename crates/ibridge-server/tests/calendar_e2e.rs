@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ibridge_core::{
     AppleId, Calendar, CalendarProvider, CompletedFilter, CoreError, Draft, ETag, Event,
     EventDraft, EventList, EventQuery, FlagChange, MailSearch, Mailbox, MessageId, Reminder,
-    ReminderDraft, ReminderList, ReminderPage, RemindersProvider, ResourcePath,
-    UPGRADED_LISTS_NOTE, UpdateScope, decode_resource,
+    ReminderDraft, ReminderList, ReminderPage, RemindersProvider, ResourcePath, SkipReason,
+    Skipped, UPGRADED_LISTS_NOTE, UpdateScope, decode_resource,
 };
 use ibridge_server::{
     AccountSnapshot, IbridgeServer, MailApi, MailBody, MailDest, MailHitPage, MailPart, SentMail,
@@ -99,6 +99,8 @@ struct Fake {
     updates: Mutex<Vec<(EventDraft, UpdateScope)>>,
     /// Every draft an event create received.
     creates: Mutex<Vec<EventDraft>>,
+    /// Items every listing reports as skipped.
+    skipped: Mutex<Vec<Skipped>>,
 }
 
 /// A guest address the fake refuses the way the provider refuses a bad one.
@@ -173,9 +175,11 @@ impl CalendarProvider for Fake {
     }
 
     async fn list_events(&self, _query: &EventQuery) -> Result<EventList, CoreError> {
+        let skipped = locked(&self.skipped).clone();
         Ok(EventList {
             events: locked(&self.events).clone(),
-            warnings: 0,
+            warnings: u32::try_from(skipped.len()).expect("few"),
+            skipped,
         })
     }
 
@@ -289,9 +293,11 @@ impl RemindersProvider for Fake {
             .filter(|reminder| completed == CompletedFilter::All || !reminder.completed)
             .cloned()
             .collect();
+        let skipped = locked(&self.skipped).clone();
         Ok(ReminderPage {
             reminders,
-            warnings: 0,
+            warnings: u32::try_from(skipped.len()).expect("few"),
+            skipped,
         })
     }
 
@@ -511,6 +517,44 @@ async fn calendar_read_tools_say_where_the_text_comes_from() {
         assert!(
             description.contains(sentence),
             "{name} names the source of the text, got {description:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn listings_name_the_items_they_skipped() {
+    let fake = Fake::seeded();
+    fake.skipped.lock().expect("skipped lock").push(Skipped {
+        name: "odd.ics".to_owned(),
+        reason: SkipReason::Unreadable,
+    });
+    let client = connect(
+        IbridgeServer::read_write(account(), Arc::new(NoMail)).with_calendar(Arc::new(fake)),
+    )
+    .await;
+    let events = call(
+        &client,
+        "calendar_list_events",
+        serde_json::json!({ "start": "2026-11-16T00:00:00Z", "end": "2026-11-17T00:00:00Z" }),
+    )
+    .await;
+    let reminders = call(&client, "reminders_list", serde_json::json!({})).await;
+    for (tool, result) in [
+        ("calendar_list_events", &events),
+        ("reminders_list", &reminders),
+    ] {
+        let out = structured(result);
+        assert_eq!(out["warnings"].as_u64(), Some(1), "{tool} counts the skip");
+        assert_eq!(
+            out["skipped"][0]["name"].as_str(),
+            Some("odd.ics"),
+            "{tool} names the skipped file, got {out}"
+        );
+        assert!(
+            out["skipped"][0]["reason"]
+                .as_str()
+                .is_some_and(|reason| !reason.is_empty()),
+            "{tool} says why, got {out}"
         );
     }
 }

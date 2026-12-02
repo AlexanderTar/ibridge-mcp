@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Mail no longer fails for an account after one search runs into a message the IMAP reader cannot parse. The connection that hit it was kept in the pool although its stream had ended, so every later mail call failed at once with an internal error until the server restarted. The pool now drops such a connection, and a network failure drops it too. It also checks an idle connection with a `NOOP` it reads to the end, because the library's own `noop()` passes on a dead stream. The search that ran into the bad message still skips it, counted in `warnings`.
 - `mail_search` no longer drops every hit after a message whose header the IMAP reader cannot parse. iCloud writes a `Message-ID` that holds raw double quotes into the ENVELOPE, and the parser stopped there. The search no longer asks for the ENVELOPE; the sender and subject come from the message's own headers.
+- `calendar_list_events` and `reminders_list` no longer skip an item whose file name holds a colon or a percent escape: the name was decoded twice and then refused. A reminder list's own row is no longer counted as a skipped reminder. `warnings` still counts what was left out, and a new `skipped` list (up to 20) names each file and says why: no data, unreadable, unreadable name or incomplete recurrence.
 
 ## [1.1.0] - 2026-11-30
 

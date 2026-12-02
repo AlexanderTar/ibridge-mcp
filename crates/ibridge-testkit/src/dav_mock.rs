@@ -84,6 +84,7 @@ struct State {
     counter: u64,
     fail_next_put: Option<u16>,
     address_set: Option<String>,
+    collection_row: bool,
 }
 
 /// An in-memory `CalDAV` server. Dropping it stops the listener.
@@ -184,6 +185,12 @@ impl FakeCalDav {
     /// `calendar-user-address-set`.
     pub fn set_calendar_user_addresses(&self, hrefs_xml: &str) {
         self.lock().address_set = Some(hrefs_xml.to_owned());
+    }
+
+    /// Makes every `REPORT` start with a row for the collection itself, with an `ETag` and no
+    /// data, as iCloud answers.
+    pub fn report_lists_the_collection(&self) {
+        self.lock().collection_row = true;
     }
 
     /// Makes the next `PUT` answer `status` and store nothing, as when another
@@ -362,6 +369,15 @@ fn report(state: &State, request: &LoggedRequest) -> ResponseTemplate {
     let mut responses = String::new();
     // A multiget names the resources it wants; a query lists everything.
     let multiget = request.body.contains("multiget");
+    if state.collection_row {
+        let _ = write!(
+            responses,
+            "<response><href>{}{slug}/</href><propstat><prop>\
+             <getetag>\"collection-1\"</getetag></prop>\
+             <status>HTTP/1.1 200 OK</status></propstat></response>",
+            state.flavor.home()
+        );
+    }
     for (file, item) in &collection.items {
         if multiget && !request.body.contains(&format!("/{slug}/{file}<")) {
             continue;

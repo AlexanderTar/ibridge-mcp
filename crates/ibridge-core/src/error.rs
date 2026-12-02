@@ -71,6 +71,15 @@ pub enum CoreError {
         /// When the caller may retry. `None` when the server did not say.
         retry_after: Option<Duration>,
     },
+    /// A send failed before the message was handed to the server (connect, greeting,
+    /// STARTTLS, EHLO, `AUTH`, `MAIL FROM`, `RCPT TO` or the `DATA` command), or the server
+    /// refused it. Nothing was sent, so a retry cannot send it twice.
+    #[error("message not sent")]
+    SendNotSent,
+    /// The connection dropped after the message body went out and before the server
+    /// answered. The message may have been delivered, so a retry could send it twice.
+    #[error("send unconfirmed")]
+    SendUnconfirmed,
     /// The service cannot do this operation.
     #[error("unsupported: {0}")]
     Unsupported(&'static str),

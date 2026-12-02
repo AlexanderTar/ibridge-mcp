@@ -51,6 +51,12 @@ pub struct FakeScript {
     /// The first `LIST` on any connection starts with a line that is not valid IMAP. Later
     /// ones, and every connection opened afterwards, answer normally.
     pub corrupt_list_once: bool,
+    /// The first `STATUS` on any connection starts with a line that is not valid IMAP and
+    /// holds this text. Later ones, and every connection opened afterwards, answer normally.
+    pub corrupt_status_once: Option<String>,
+    /// The first `STORE` or `MOVE` on any connection starts with a line that is not valid
+    /// IMAP. Later ones, and every connection opened afterwards, answer normally.
+    pub corrupt_write_once: bool,
     /// Search results include a hit whose `FETCH` has no `INTERNALDATE`.
     pub missing_date: bool,
     /// Inbox UID 2 has a `Message-ID` with double quotes inside it. iCloud writes such an
@@ -102,6 +108,8 @@ struct Observed {
     fetch_corrupted: bool,
     /// The once-only corrupt `LIST` has been sent.
     list_corrupted: bool,
+    /// The once-only corrupt replies that have been sent: `"status"` or `"write"`.
+    corrupted_once: BTreeSet<&'static str>,
 }
 
 /// One message a client appended.
@@ -145,6 +153,7 @@ impl FakeImap {
                 flags_on_four: BTreeSet::new(),
                 fetch_corrupted: false,
                 list_corrupted: false,
+                corrupted_once: BTreeSet::new(),
             })),
         }
     }
@@ -325,6 +334,8 @@ fn command_reply(
     let fail_append = script.fail_append && matches!(command.body, CommandBody::Append { .. });
     let corrupt_now;
     let corrupt_list_now;
+    let corrupt_status_now;
+    let corrupt_write_now;
     {
         let mut observed = observed.lock().expect("observed lock");
         corrupt_now = script.corrupt_fetch_once
@@ -336,6 +347,24 @@ fn command_reply(
             && !observed.list_corrupted
             && matches!(command.body, CommandBody::List { .. });
         observed.list_corrupted |= corrupt_list_now;
+        corrupt_status_now = if script.corrupt_status_once.is_some()
+            && !observed.corrupted_once.contains("status")
+            && matches!(command.body, CommandBody::Status { .. })
+        {
+            observed.corrupted_once.insert("status");
+            script.corrupt_status_once.clone()
+        } else {
+            None
+        };
+        corrupt_write_now = script.corrupt_write_once
+            && !observed.corrupted_once.contains("write")
+            && matches!(
+                command.body,
+                CommandBody::Store { .. } | CommandBody::Move { .. }
+            );
+        if corrupt_write_now {
+            observed.corrupted_once.insert("write");
+        }
         observed.commands.push(command.name());
         observed.lines.push(recorded_line(command, raw));
         if matches!(command.body, CommandBody::Login { .. }) {
@@ -367,6 +396,12 @@ fn command_reply(
         );
         if corrupt_list_now {
             reply.splice(0..0, b"* LIST !!!\r\n".iter().copied());
+        }
+        if let Some(text) = corrupt_status_now {
+            reply.splice(0..0, format!("* STATUS !!! {text}\r\n").into_bytes());
+        }
+        if corrupt_write_now {
+            reply.splice(0..0, b"* 4 FETCH !!!\r\n".iter().copied());
         }
         reply
     }

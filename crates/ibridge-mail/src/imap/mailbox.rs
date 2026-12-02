@@ -76,7 +76,9 @@ async fn list_with<C: Connect>(
             Ok(status) => (status.exists, status.unseen.unwrap_or(0)),
             Err(error) => {
                 let mapped = map_command(&error);
-                if matches!(mapped, CoreError::RateLimited { .. }) {
+                // A refusal for one folder leaves it empty. A dead stream or a rate
+                // limit fails the listing, so the pool drops the session.
+                if matches!(mapped, CoreError::RateLimited { .. } | CoreError::Network) {
                     return Err(mapped);
                 }
                 (0, 0)

@@ -24,6 +24,8 @@ pub enum SmtpScript {
     NoStartTls,
     /// Accepts the connection and never says a word.
     Silent,
+    /// Offers STARTTLS and agrees to it, then resets the connection instead of shaking hands.
+    ResetAfterStartTls,
 }
 
 /// A STARTTLS SMTP server on `127.0.0.1`.
@@ -97,12 +99,28 @@ async fn serve(
         .get_mut()
         .write_all(b"220 localhost ESMTP\r\n")
         .await?;
-    let offered = if script == SmtpScript::StartTls {
+    let offered = if matches!(
+        script,
+        SmtpScript::StartTls | SmtpScript::ResetAfterStartTls
+    ) {
         "250-localhost\r\n250-STARTTLS\r\n250 8BITMIME\r\n"
     } else {
         "250-localhost\r\n250 8BITMIME\r\n"
     };
     if !commands(&mut plain, log, offered, Until::StartTls).await? {
+        return Ok(());
+    }
+    if script == SmtpScript::ResetAfterStartTls {
+        // Zero linger turns the close into a reset, which is what a middlebox that kills
+        // the handshake sends.
+        #[expect(
+            deprecated,
+            reason = "a zero linger is how a test makes the close a reset"
+        )]
+        let reset = plain
+            .into_inner()
+            .set_linger(Some(std::time::Duration::ZERO));
+        reset?;
         return Ok(());
     }
     let tls = acceptor.accept(plain.into_inner()).await?;

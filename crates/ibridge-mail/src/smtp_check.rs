@@ -162,8 +162,9 @@ mod tests {
 
     async fn check_against(script: SmtpScript) -> (Result<(), SmtpCheckFailure>, SmtpStartTlsFake) {
         let fake = SmtpStartTlsFake::start(NAME, script).await;
-        let check = SmtpCheck::loopback(fake.port(), NAME, fake.root_der())
-            .deadline(Duration::from_millis(500));
+        // The default deadline: a TLS handshake in a debug build can take longer than a
+        // short one when the whole workspace's tests run at once.
+        let check = SmtpCheck::loopback(fake.port(), NAME, fake.root_der());
         (check.run().await, fake)
     }
 
@@ -205,6 +206,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_connection_closed_during_the_tls_handshake_fails_as_tls() {
+        let (result, _fake) = check_against(SmtpScript::ResetAfterStartTls).await;
+        assert_eq!(
+            result,
+            Err(SmtpCheckFailure::Tls),
+            "the server agreed to STARTTLS, so the failure is the handshake"
+        );
+    }
+
+    #[tokio::test]
     async fn a_server_without_starttls_fails_as_unsupported() {
         let (result, fake) = check_against(SmtpScript::NoStartTls).await;
         assert_eq!(result, Err(SmtpCheckFailure::StartTlsUnsupported));
@@ -228,7 +239,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_that_never_greets_fails_as_timed_out() {
-        let (result, _fake) = check_against(SmtpScript::Silent).await;
-        assert_eq!(result, Err(SmtpCheckFailure::TimedOut));
+        let fake = SmtpStartTlsFake::start(NAME, SmtpScript::Silent).await;
+        let check = SmtpCheck::loopback(fake.port(), NAME, fake.root_der())
+            .deadline(Duration::from_millis(500));
+        assert_eq!(check.run().await, Err(SmtpCheckFailure::TimedOut));
     }
 }

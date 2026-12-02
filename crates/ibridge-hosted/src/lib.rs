@@ -24,7 +24,6 @@ mod pages;
 mod provider;
 mod serve;
 mod server;
-mod smtp_check;
 mod store;
 #[cfg(test)]
 pub mod testing;
@@ -54,7 +53,6 @@ pub use middleware::CallAuth;
 pub use provider::{Account, AccountCache, AccountServer, Backend, Providers};
 pub use serve::{BACKUP_DIR, DATABASE_FILE, ServeError, serve};
 pub use server::{HostedHandler, ScopedServers, ServerSource, mcp_router};
-pub use smtp_check::smtp_check;
 pub use store::{
     NotReady, RedactingFields, Services, Store, StoreError, User, UserId, ValidatedCredentials,
     redact,

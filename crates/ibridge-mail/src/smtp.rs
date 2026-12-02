@@ -93,10 +93,15 @@ impl SmtpClient {
     /// iCloud SMTP on `smtp.mail.me.com:587` with STARTTLS required.
     #[must_use]
     pub fn icloud(credentials: Credentials) -> Self {
+        Self::secure(Login::Owned(credentials), "smtp.mail.me.com", 587)
+    }
+
+    /// A client that requires STARTTLS and gives the connect [`CONNECT_TIMEOUT`].
+    fn secure(credentials: Login, host: &str, port: u16) -> Self {
         Self {
-            credentials: Login::Owned(credentials),
-            host: "smtp.mail.me.com".to_owned(),
-            port: 587,
+            credentials,
+            host: host.to_owned(),
+            port,
             starttls: true,
             connect_timeout: Some(CONNECT_TIMEOUT),
         }
@@ -109,13 +114,7 @@ impl SmtpClient {
     /// or with another account's, fails before anything leaves.
     #[must_use]
     pub fn icloud_per_call(apple_id: ibridge_core::AppleId) -> Self {
-        Self {
-            credentials: Login::PerCall(apple_id),
-            host: "smtp.mail.me.com".to_owned(),
-            port: 587,
-            starttls: true,
-            connect_timeout: Some(CONNECT_TIMEOUT),
-        }
+        Self::secure(Login::PerCall(apple_id), "smtp.mail.me.com", 587)
     }
 
     /// Cleartext SMTP for a loopback test server.
@@ -1054,13 +1053,32 @@ pub(crate) mod tests {
         .expect_err("the server misbehaves")
     }
 
-    #[test]
-    fn icloud_gives_the_connect_twenty_seconds() {
-        let client = SmtpClient::icloud(credentials());
-        assert_eq!(
-            client.connect_timeout,
-            Some(Duration::from_secs(20)),
-            "the readable failure must reach a client before it gives up on the call"
+    /// TEST-NET-1 (RFC 5737) is never routed, so a connect to it hangs until the caller
+    /// gives up. The paused clock makes the twenty seconds cost no real time.
+    #[tokio::test(start_paused = true)]
+    async fn a_connect_that_never_completes_gives_up_after_twenty_seconds() {
+        let client = SmtpClient::secure(super::Login::Owned(credentials()), "192.0.2.1", 587);
+        let started = tokio::time::Instant::now();
+        let error = tokio::time::timeout(
+            Duration::from_secs(120),
+            client.send(&sample("ada@icloud.com")),
+        )
+        .await
+        .expect("the send never gave up on the connect")
+        .expect_err("nothing answers");
+        assert!(
+            matches!(error, ibridge_core::CoreError::SendNotSent),
+            "no connection means nothing was sent, got {error:?}"
+        );
+        let waited = started.elapsed();
+        if waited.is_zero() {
+            // An offline host refuses at once, so the timeout cannot be observed there.
+            eprintln!("no route to TEST-NET-1 on this host: the connect timeout was not exercised");
+            return;
+        }
+        assert!(
+            (Duration::from_secs(20)..Duration::from_secs(25)).contains(&waited),
+            "the readable failure must reach a client before it gives up on the call, waited {waited:?}"
         );
     }
 

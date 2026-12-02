@@ -4,7 +4,9 @@ The product site at https://ibridge.fyi: static files in `public/`, no build ste
 
 ## Hosting: GitHub Pages
 
-`.github/workflows/pages.yml` publishes `site/public` on every push to `main` that touches `site/**` (and on manual runs). It runs `node site/scripts/check.mjs` first and deploys only if that passes. `public/CNAME` holds the custom domain `ibridge.fyi`; keep it, or Pages drops the domain on the next deploy. DNS for `ibridge.fyi` stays on Vercel DNS and points at GitHub Pages; the site itself is not on Vercel.
+`.github/workflows/pages.yml` publishes `site/public` on every push to `main` that touches `site/**` (and on manual runs). It runs `node site/scripts/check.mjs` first and deploys only if that passes. `public/CNAME` holds the custom domain `ibridge.fyi`; keep it, or Pages drops the domain on the next deploy. The domain is registered at Vercel, but its DNS is a Cloudflare zone on the personal account; the apex and `www` point at GitHub Pages through the Cloudflare proxy, while `mcp` (the hosted server on Railway, see `docs/deploy-railway.md`) stays DNS-only. The site itself is not on Vercel.
+
+After a successful deploy the workflow runs `node site/scripts/purge-cloudflare.mjs`, which clears Cloudflare's cache for `ibridge.fyi` with the `CLOUDFLARE_API_TOKEN` repo secret (Zone Read and Cache Purge only). It looks the zone up by name; a missing or not yet active zone (it stays pending until the nameserver switch) logs a notice and passes, and an active zone whose purge fails fails the job. Its tests (`node --test site/scripts/purge-cloudflare.test.mjs`, fetch stubbed) run in the check job. Never print the token. The purge runs in the deploy job after `deploy-pages`, so a red deploy job after a green `deploy-pages` step means the site is live and only the cache purge failed (check the token and the zone).
 
 Pages behaviour the site relies on:
 
@@ -23,3 +25,10 @@ cd site && npm ci && node scripts/check.mjs
 The check covers page copy, links, metadata, the meta CSP on every page, `CNAME`, the Pages workflow, and a rendered pass (axe, layout, console and CSP violations) against a local server that mimics Pages (`/privacy` → `privacy.html`, `404.html` for unknown paths). It needs Chrome (`CHROME_PATH` to override).
 
 Design files in `design/` are the source for `public/assets/`; run `node scripts/sync-design.mjs` after changing them.
+
+## Crawl files, JSON-LD and the effective date
+
+- `public/robots.txt`, `sitemap.xml` and `llms.txt` list the three pages (`/`, `/privacy`, `/terms`). Add a page to the sitemap and `llms.txt` when you add one; `check.mjs` pins all three files and every URL in them.
+- The homepage carries a JSON-LD `@graph` (SoftwareApplication with three Offers, SoftwareSourceCode). It is a data block, so the CSP stays `script-src 'self'`. `check.mjs` compares the Offer prices with the visible prices: change both together.
+- `privacy.html` and `terms.html` show "Effective <date>", the date of the last change to the legal wording. Update the date in both pages and in `EFFECTIVE` in `check.mjs` when the wording changes (not for link or markup changes).
+- The footer's "Listed on" row links crates.io, the MCP Registry and Glama; each URL is in `ALLOWED_EXTERNAL` by name.

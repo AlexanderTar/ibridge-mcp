@@ -35,6 +35,9 @@ jobs:
       - name: Site check
         run: node site/scripts/check.mjs
 
+      - name: Cloudflare purge script tests
+        run: node --test site/scripts/purge-cloudflare.test.mjs
+
   deploy:
     name: Deploy
     needs: check
@@ -61,3 +64,13 @@ jobs:
 
       - id: deployment
         uses: actions/deploy-pages@v4
+
+      # Clears Cloudflare's cache for ibridge.fyi. A missing or pending zone is a notice, not a failure.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Purge the Cloudflare cache
+        run: node site/scripts/purge-cloudflare.mjs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

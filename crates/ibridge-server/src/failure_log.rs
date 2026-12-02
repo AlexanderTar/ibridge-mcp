@@ -4,8 +4,9 @@
 //!
 //! The event names the tool and the kind of failure, which account the call was for and
 //! which arguments the caller set: no address, no password, no body, no server text. The
-//! account is a short hash of the Apple ID, the same in every call, so a failure can be tied
-//! to an account without the log holding the address. The arguments are their names only,
+//! account is the hosted server's database id for it, or, on a local server, a short hash of
+//! the Apple ID (local logs are the user's own), the same in every call, so a failure can be
+//! tied to an account without the log holding the address. The arguments are their names only,
 //! and only names the tool declares, since a caller chooses the rest. Argument values and
 //! results never reach it.
 
@@ -32,7 +33,7 @@ pub(crate) fn note_kind(kind: &'static str) {
 /// nothing, for a failure that happens before the call reaches an account.
 #[derive(Debug, Clone, Default)]
 pub struct CallContext {
-    /// A short hash of the Apple ID. Empty when unknown.
+    /// A reference to the account. Empty when unknown.
     account: String,
     /// Comma-separated names of the declared arguments the caller set, in order.
     arguments: String,
@@ -41,8 +42,16 @@ pub struct CallContext {
 impl CallContext {
     /// The context of a call to `tool` for `apple_id` with `given` arguments. `tool` is
     /// `None` for a tool that does not exist, which has no arguments to name.
+    ///
+    /// The account is named by `reference` when there is one (the hosted server passes the
+    /// account's database id), else by a hash of the Apple ID.
     #[must_use]
-    pub fn new(apple_id: &AppleId, tool: Option<&Tool>, given: Option<&JsonObject>) -> Self {
+    pub fn new(
+        apple_id: &AppleId,
+        reference: Option<&str>,
+        tool: Option<&Tool>,
+        given: Option<&JsonObject>,
+    ) -> Self {
         let declared = tool.and_then(|tool| tool.input_schema.get("properties")?.as_object());
         let mut names: Vec<&str> = given
             .into_iter()
@@ -54,16 +63,17 @@ impl CallContext {
             .collect();
         names.sort_unstable();
         Self {
-            account: account_ref(apple_id),
+            account: reference.map_or_else(|| account_ref(apple_id), str::to_owned),
             arguments: names.join(","),
         }
     }
 }
 
-/// A stable, non-secret reference to an account: the first 6 bytes of the SHA-256 of the
-/// Apple ID, in hex. It is the same in every call and process, so failures of one account
+/// A stable reference to an account for a local server: the first 6 bytes of the SHA-256 of
+/// the Apple ID, in hex. It is the same in every call and process, so failures of one account
 /// group together; it does not hold the address, though anyone who can guess an address can
-/// check it against this.
+/// check it against this. That is fine for a local log, which is the user's own; the hosted
+/// server logs the database id instead.
 fn account_ref(apple_id: &AppleId) -> String {
     use std::fmt::Write as _;
 

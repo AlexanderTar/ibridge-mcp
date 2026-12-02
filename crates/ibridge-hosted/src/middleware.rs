@@ -31,6 +31,7 @@ pub struct CallAuth {
     scope: Scope,
     services: Services,
     credentials: Arc<Credentials>,
+    account_id: i64,
     access: Access,
 }
 
@@ -63,6 +64,12 @@ impl CallAuth {
     #[must_use]
     pub fn apple_id(&self) -> &AppleId {
         &self.credentials.apple_id
+    }
+
+    /// The account's row id in the database, which logs may carry in place of the address.
+    #[must_use]
+    pub fn account_id(&self) -> i64 {
+        self.account_id
     }
 
     /// The account's credentials, open for this call.
@@ -128,6 +135,7 @@ async fn authenticate(State(gate): State<Arc<Gate>>, mut request: Request, next:
                 scope: opened.scope,
                 services: opened.services,
                 credentials: Arc::new(Credentials::new(opened.apple_id, opened.secret)),
+                account_id: opened.account_id,
                 access,
             });
             // The token is a key. Nothing downstream, including the MCP service that

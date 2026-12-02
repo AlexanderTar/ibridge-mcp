@@ -115,6 +115,8 @@ enum Access {
 pub struct IbridgeServer<M, C = NoCalendar, K = NoContacts> {
     access: Access,
     account: AccountSnapshot,
+    /// What failure logs call the account, when the address is not to be derived from it.
+    log_ref: Option<Arc<str>>,
     mail: Arc<M>,
     pub(crate) calendar: Arc<C>,
     pub(crate) contacts: Arc<K>,
@@ -141,6 +143,7 @@ impl<M, C, K> Clone for IbridgeServer<M, C, K> {
         Self {
             access: self.access,
             account: self.account.clone(),
+            log_ref: self.log_ref.clone(),
             mail: Arc::clone(&self.mail),
             calendar: Arc::clone(&self.calendar),
             contacts: Arc::clone(&self.contacts),
@@ -254,6 +257,17 @@ where
         self
     }
 
+    /// Names the account in failure logs as `reference`, instead of a hash of the Apple ID.
+    ///
+    /// The hosted server passes the account's database id. A hash of an address can be
+    /// checked against a guessed address; an id cannot. Call it after
+    /// [`Self::with_calendar`] and [`Self::with_contacts`], which start a new server.
+    #[must_use]
+    pub fn with_log_ref(mut self, reference: impl Into<Arc<str>>) -> Self {
+        self.log_ref = Some(reference.into());
+        self
+    }
+
     /// Hides every contacts tool.
     #[must_use]
     pub fn without_contacts(mut self) -> Self {
@@ -353,6 +367,7 @@ where
         IbridgeServer {
             access,
             account,
+            log_ref: None,
             mail,
             calendar,
             contacts,
@@ -1158,6 +1173,7 @@ where
         let tool = tool_label(&request.name).to_owned();
         let call_log = CallContext::new(
             &self.account.apple_id,
+            self.log_ref.as_deref(),
             self.router.get(&request.name),
             request.arguments.as_ref(),
         );

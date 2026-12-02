@@ -26,6 +26,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// reaches a client that waits a minute.
 const SEND_DEADLINE: Duration = Duration::from_secs(45);
 
+/// How long the goodbye after an accepted message may take. The message is already
+/// accepted, so this only bounds how long the call lingers on a server that stopped
+/// answering.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// A message handed to SMTP.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutgoingMail {
@@ -244,10 +249,14 @@ impl SmtpClient {
         Ok(message)
     }
 
-    /// Runs one SMTP session within the client's deadline. The phase decides the error:
-    /// nothing before the message body is a [`CoreError::SendNotSent`], and a connection
-    /// that fails or goes quiet after the body is a [`CoreError::SendUnconfirmed`]. lettre's
-    /// own `send_raw` hides that boundary, and its timeout covers only the connect.
+    /// Runs one SMTP session. The phase decides the error: nothing before the message
+    /// body is a [`CoreError::SendNotSent`], and a connection that fails or goes quiet
+    /// after the body is a [`CoreError::SendUnconfirmed`]. lettre's own `send_raw` hides
+    /// that boundary, and its timeout covers only the connect.
+    ///
+    /// The deadline ends at the server's answer to the body. `QUIT` comes after it, under
+    /// [`QUIT_TIMEOUT`], so a server that accepts the message and then stalls cannot turn
+    /// a confirmed send into an unconfirmed one.
     async fn deliver(
         &self,
         login: &SmtpCredentials,
@@ -257,11 +266,13 @@ impl SmtpClient {
         let body_sent = AtomicBool::new(false);
         let exchange = self.exchange(login, envelope, message, &body_sent);
         let Some(deadline) = self.deadline else {
-            return exchange.await;
+            let mut connection = exchange.await?;
+            let _ = connection.quit().await;
+            return Ok(());
         };
         // Dropping the exchange closes the socket. A server that took the body and then
         // went quiet may still have the message, so only the phase says which error.
-        tokio::time::timeout(deadline, exchange)
+        let mut connection = tokio::time::timeout(deadline, exchange)
             .await
             .unwrap_or_else(|_| {
                 Err(if body_sent.load(Ordering::Acquire) {
@@ -269,24 +280,24 @@ impl SmtpClient {
                 } else {
                     CoreError::SendNotSent
                 })
-            })
+            })?;
+        // The server accepted the message; a failed or slow goodbye changes nothing.
+        let _ = tokio::time::timeout(QUIT_TIMEOUT, connection.quit()).await;
+        Ok(())
     }
 
+    /// Everything up to the server's answer to the message body. Returns the open
+    /// connection once the server accepted the message.
     async fn exchange(
         &self,
         login: &SmtpCredentials,
         envelope: &Envelope,
         message: &[u8],
         body_sent: &AtomicBool,
-    ) -> Result<(), CoreError> {
+    ) -> Result<AsyncSmtpConnection, CoreError> {
         let mut connection = self.open(login).await?;
-        let outcome = hand_over(&mut connection, envelope, message, body_sent).await;
-        match outcome {
-            Ok(()) => {
-                // The server accepted the message; a failed goodbye changes nothing.
-                let _ = connection.quit().await;
-                Ok(())
-            }
+        match hand_over(&mut connection, envelope, message, body_sent).await {
+            Ok(()) => Ok(connection),
             Err(error) => {
                 connection.abort().await;
                 Err(error)
@@ -529,6 +540,8 @@ pub(crate) mod tests {
         StallAfterAuth,
         /// Reads the whole message, then never answers.
         StallAfterData,
+        /// Answers 250 to the message, then never answers `QUIT`.
+        StallAfterAccept,
     }
 
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -734,11 +747,15 @@ pub(crate) mod tests {
                     | Fault::DropAfterEhlo
                     | Fault::AsciiOnly
                     | Fault::NoGreeting
-                    | Fault::StallAfterAuth => {
+                    | Fault::StallAfterAuth
+                    | Fault::StallAfterAccept => {
                         write_line(&mut reader, "250 queued\r\n").await?;
                     }
                 }
             } else if starts_with_cmd(&line, "QUIT") {
+                if fault == Fault::StallAfterAccept {
+                    return stall(reader, &seen).await;
+                }
                 write_line(&mut reader, "221 bye\r\n").await?;
                 break;
             } else if starts_with_cmd(&line, "RSET") || starts_with_cmd(&line, "NOOP") {
@@ -1227,6 +1244,31 @@ pub(crate) mod tests {
             "the server holds the body and has not answered, got {error:?}"
         );
         assert!(waited < Duration::from_secs(11), "waited {waited:?}");
+    }
+
+    #[tokio::test]
+    async fn a_stall_on_quit_after_the_server_accepted_the_message_is_a_confirmed_send() {
+        let capture = SmtpCapture::start_faulty(Fault::StallAfterAccept).await;
+        let client = SmtpClient::plain(credentials(), &capture.host, capture.port)
+            .expect("loopback host is allowed")
+            .with_deadline(Duration::from_secs(10));
+        let mail = sample("ada@icloud.com");
+        let started = tokio::time::Instant::now();
+        let send = async {
+            tokio::time::timeout(Duration::from_secs(120), client.send(&mail))
+                .await
+                .expect("the send never gave up on a stalled QUIT")
+        };
+        let freeze = async {
+            capture.until_stalled().await;
+            tokio::time::pause();
+        };
+        let (outcome, ()) = tokio::join!(send, freeze);
+        outcome.expect("the server answered 250 to the body, so the send is confirmed");
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the goodbye is cut off quickly"
+        );
     }
 
     #[tokio::test]

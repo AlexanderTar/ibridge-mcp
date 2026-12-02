@@ -581,6 +581,27 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_stall_on_quit_after_acceptance_still_saves_the_sent_copy() {
+        let capture = SmtpCapture::start_faulty(Fault::StallAfterAccept).await;
+        let fake = FakeImap::spawn(FakeScript::default());
+        let imap = ImapPool::new(credentials(), fake.clone());
+        let smtp = SmtpClient::plain(credentials(), capture.host(), capture.port())
+            .expect("loopback host is allowed")
+            .with_deadline(std::time::Duration::from_secs(10));
+        let session = MailSession::new(imap, smtp);
+        let message = draft();
+        let send = session.send(&message);
+        let freeze = async {
+            capture.until_stalled().await;
+            tokio::time::pause();
+        };
+        let (outcome, ()) = tokio::join!(send, freeze);
+        let outcome = outcome.expect("the server accepted the message");
+        assert!(outcome.id.is_some(), "the Sent copy was saved");
+        assert_eq!(fake.appended().len(), 1, "one copy in Sent Messages");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_not_sent_failure_leaves_the_hourly_cap_untouched() {
         let (_capture, session) = capped_session(Fault::RejectData).await;

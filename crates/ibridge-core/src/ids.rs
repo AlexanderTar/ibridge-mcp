@@ -264,7 +264,9 @@ fn valid_segment(segment: &str) -> bool {
     }
     // A path is the name iCloud gave the file, already decoded, so a `%` that does not
     // start an escape is an ordinary character, and a colon is one too. A segment that
-    // does decode must not turn into a URL or a dot segment.
+    // does decode must not turn into a URL or a dot segment. A segment whose escapes do not
+    // decode is accepted as it is. That is safe: `url_of` percent-encodes the whole path
+    // under the home URL, so the segment can only ever be a literal name there.
     let Some(decoded) = percent_decode(segment) else {
         return true;
     };

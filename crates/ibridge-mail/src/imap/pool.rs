@@ -392,6 +392,9 @@ pub(super) fn done_status(
 /// async-imap reports it as `io::Error::other` with the nom error and the unread
 /// buffer in its text, so the text is never read: it holds mail. Socket and TLS
 /// failures carry an OS code or a specific kind instead.
+///
+/// The same shape covers async-imap's "incoming data too large", raised when a reply
+/// outgrows its buffer. That stream is unusable as well, so dropping the session is right.
 fn is_parse_failure(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::Other && error.get_ref().is_some()
 }

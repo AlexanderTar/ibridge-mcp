@@ -122,6 +122,9 @@ impl CalDavProvider {
 
 /// A `REPORT` row that is not a resource in the collection: the collection itself (its
 /// href ends in a slash) or a resource the server says is gone.
+///
+/// A row marked not found is neither listed nor counted as skipped, so a listing's `skipped`
+/// and `warnings` count only items that exist and could not be read.
 pub(crate) fn is_collection_row(entry: &Entry) -> bool {
     entry.href.ends_with('/') || entry.not_found
 }

@@ -22,7 +22,8 @@ pub struct FetchedMessage {
 pub struct FetchedAttachment {
     /// The part that was fetched.
     pub attachment: Attachment,
-    /// Set when a text part has another window at this scalar offset.
+    /// Set when the part has more to read at this offset: a scalar offset for a text
+    /// part, a byte offset for a binary one.
     pub next_offset: Option<usize>,
 }
 
@@ -54,7 +55,8 @@ impl<C: Connect> ImapPool<C> {
         })
     }
 
-    /// Fetches one attachment. `offset` is a Unicode scalar index into a text part.
+    /// Fetches one attachment. `offset` is a Unicode scalar index into a text part, or a
+    /// byte offset into a binary one, which comes back 64 KiB at a time.
     ///
     /// # Errors
     ///

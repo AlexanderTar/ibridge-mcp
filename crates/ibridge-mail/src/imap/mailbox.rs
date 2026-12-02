@@ -242,10 +242,11 @@ fn role_of(name: &str, attributes: &[NameAttribute<'_>]) -> (MailboxRole, bool) 
 
 #[cfg(test)]
 mod tests {
-    use ibridge_core::MailboxRole;
+    use ibridge_core::{MailboxPath, MailboxRole};
     use ibridge_testkit::imap_fake::FakeScript;
 
     use super::super::support::{pool, replay_pool};
+    use super::{ListedMailbox, resolve};
 
     #[tokio::test]
     async fn list_mailboxes_maps_special_use() {
@@ -315,6 +316,42 @@ mod tests {
             boxes.iter().any(|mailbox| mailbox.path.as_str() == "INBOX"),
             "the other mailboxes are still returned"
         );
+    }
+
+    fn listed(path: &str, role: MailboxRole) -> ListedMailbox {
+        ListedMailbox {
+            path: MailboxPath::try_from(path).expect("path"),
+            role,
+            special_use: false,
+            total: 0,
+            unread: 0,
+        }
+    }
+
+    #[test]
+    fn resolve_matches_a_path_by_case_only_when_one_path_fits() {
+        let account = [
+            listed("INBOX", MailboxRole::Inbox),
+            listed("Receipts", MailboxRole::Other),
+            listed("Travel", MailboxRole::Other),
+            listed("travel", MailboxRole::Other),
+        ];
+        let resolved = |name: &str| resolve(name, &account).map(|path| path.as_str().to_owned());
+        assert_eq!(resolved("Receipts").as_deref(), Some("Receipts"), "exact");
+        assert_eq!(
+            resolved("receipts").as_deref(),
+            Some("Receipts"),
+            "the one path that differs only by case"
+        );
+        assert_eq!(resolved("RECEIPTS").as_deref(), Some("Receipts"));
+        assert_eq!(resolved("Travel").as_deref(), Some("Travel"), "exact wins");
+        assert_eq!(resolved("travel").as_deref(), Some("travel"), "exact wins");
+        assert_eq!(
+            resolved("TRAVEL"),
+            None,
+            "two paths differ only by case, so no guess"
+        );
+        assert_eq!(resolved("Invoices"), None, "no such mailbox");
     }
 
     #[tokio::test]

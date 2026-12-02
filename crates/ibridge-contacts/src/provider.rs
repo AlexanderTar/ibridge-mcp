@@ -4,7 +4,7 @@
 
 use ibridge_core::{
     Contact, ContactDraft, ContactList, ContactQuery, ContactUpdate, ContactsProvider, CoreError,
-    ETag, GroupChange, ResourcePath,
+    Created, ETag, GroupChange, ResourcePath,
 };
 
 use crate::CardDavProvider;
@@ -18,7 +18,7 @@ impl ContactsProvider for CardDavProvider {
         self.get_contact(path).await
     }
 
-    async fn create(&self, draft: &ContactDraft) -> Result<ResourcePath, CoreError> {
+    async fn create(&self, draft: &ContactDraft) -> Result<Created, CoreError> {
         self.create_contact(draft).await
     }
 

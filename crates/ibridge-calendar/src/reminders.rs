@@ -4,8 +4,9 @@
 
 use chrono::Utc;
 use ibridge_core::{
-    CompletedFilter, CoreError, ETag, MAX_NAMED_SKIPS, Reminder, ReminderDraft, ReminderList,
-    ReminderPage, RemindersProvider, ResourcePath, SkipReason, Skipped, UPGRADED_LISTS_NOTE,
+    CompletedFilter, CoreError, Created, ETag, MAX_NAMED_SKIPS, Reminder, ReminderDraft,
+    ReminderList, ReminderPage, RemindersProvider, ResourcePath, SkipReason, Skipped,
+    UPGRADED_LISTS_NOTE,
 };
 
 use crate::CalDavProvider;
@@ -86,7 +87,7 @@ impl RemindersProvider for CalDavProvider {
         &self,
         list: &ResourcePath,
         draft: &ReminderDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    ) -> Result<Created, CoreError> {
         let home = self.home().await?;
         let collections = self.collections(&home).await?;
         let collection = task_list(&collections, list)?;
@@ -95,10 +96,11 @@ impl RemindersProvider for CalDavProvider {
         let key = collection.path.as_str().trim_end_matches('/');
         let path =
             ResourcePath::try_from(format!("{key}/{uid}.ics").as_str()).map_err(|_| protocol())?;
-        self.client
+        let etag = self
+            .client
             .put_new(&home.url_of(path.as_str()), &text, ICS_TYPE)
             .await?;
-        Ok(path)
+        Ok(Created { path, etag })
     }
 
     async fn update(
@@ -295,7 +297,8 @@ mod tests {
         let created = provider
             .create(&path("tasks/"), &due)
             .await
-            .expect("create in a task list");
+            .expect("create in a task list")
+            .path;
         let file = created
             .as_str()
             .strip_prefix("tasks/")

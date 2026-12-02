@@ -99,7 +99,7 @@ async fn record(
     ));
     fixtures.push(("propfind-home.xml", listing));
 
-    let path = provider
+    let created_card = provider
         .create(&ContactDraft {
             full_name: format!("{marker} contact"),
             emails: vec!["marker@example.invalid".to_owned()],
@@ -107,6 +107,7 @@ async fn record(
         })
         .await
         .map_err(|_| RecordError::Dav("the marker contact could not be created"))?;
+    let path = created_card.path;
     *created = Some(path.clone());
 
     let url = home.url_of(path.as_str());

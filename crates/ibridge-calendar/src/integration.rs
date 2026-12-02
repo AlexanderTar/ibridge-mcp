@@ -99,7 +99,8 @@ async fn single_event_lifecycle(provider: &CalDavProvider) {
     let path = provider
         .create_event(&calendar, &draft("Lunch", "2026-11-16T12:00:00Z", ""))
         .await
-        .expect("create");
+        .expect("create")
+        .path;
     let listed = provider.list_events(&query()).await.expect("list");
     assert_eq!(listed.events.len(), 1, "{:?}", listed.events);
     let lunch = &listed.events[0];

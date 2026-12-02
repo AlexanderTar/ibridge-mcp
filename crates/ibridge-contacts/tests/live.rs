@@ -78,7 +78,8 @@ async fn live_contacts_smoke() {
             phones: vec!["+1 555 0100".to_owned()],
         })
         .await
-        .expect("create the marker contact");
+        .expect("create the marker contact")
+        .path;
     let fetched = provider.get(&path).await;
     let deleted = match &fetched {
         Ok(contact) => provider.delete(&path, &contact.etag).await,

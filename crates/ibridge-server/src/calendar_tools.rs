@@ -3,7 +3,7 @@
 //! Calendar and reminders tools.
 
 use ibridge_core::{
-    Calendar, CalendarProvider, CompletedFilter, ContactsProvider, CoreError, ETag, Event,
+    Calendar, CalendarProvider, CompletedFilter, ContactsProvider, CoreError, Created, ETag, Event,
     EventDraft, EventList, EventQuery, Reminder, ReminderDraft, ReminderList, ReminderPage,
     RemindersProvider, ResourcePath, Skipped, UPGRADED_LISTS_NOTE, UpdateScope, decode_resource,
     encode_resource,
@@ -72,7 +72,7 @@ impl CalendarProvider for NoCalendar {
         &self,
         _calendar: &ResourcePath,
         _draft: &EventDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    ) -> Result<Created, CoreError> {
         off()
     }
     async fn update_event(
@@ -111,7 +111,7 @@ impl RemindersProvider for NoCalendar {
         &self,
         _list: &ResourcePath,
         _draft: &ReminderDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    ) -> Result<Created, CoreError> {
         off()
     }
     async fn update(
@@ -272,7 +272,7 @@ where
         let created = try_cal!(self.calendar.create_event(&calendar, &draft).await);
         respond(
             &WriteOut {
-                id: encode_resource(&created),
+                id: encode_resource(&created.path),
                 etag: None,
             },
             "event created".to_owned(),
@@ -469,7 +469,7 @@ where
         let created = try_cal!(self.calendar.create(&list, &draft).await);
         respond(
             &WriteOut {
-                id: encode_resource(&created),
+                id: encode_resource(&created.path),
                 etag: None,
             },
             "reminder created".to_owned(),

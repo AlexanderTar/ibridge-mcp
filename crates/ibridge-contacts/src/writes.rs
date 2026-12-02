@@ -4,17 +4,14 @@
 
 use std::fmt::Write as _;
 
-use ibridge_core::{ContactDraft, ContactUpdate, CoreError, ETag, ResourcePath};
+use ibridge_core::{ContactDraft, ContactUpdate, CoreError, Created, ETag, ResourcePath};
 
 use crate::CardDavProvider;
 use crate::books::{VCARD_TYPE, protocol};
 use crate::vcard;
 
 impl CardDavProvider {
-    pub(crate) async fn create_contact(
-        &self,
-        draft: &ContactDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    pub(crate) async fn create_contact(&self, draft: &ContactDraft) -> Result<Created, CoreError> {
         let home = self.home().await?;
         // iCloud has one address book; any other account gets its first.
         let book = self
@@ -29,10 +26,11 @@ impl CardDavProvider {
             format!("{}/{uid}.vcf", book.as_str().trim_end_matches('/')).as_str(),
         )
         .map_err(|_| protocol())?;
-        self.client
+        let etag = self
+            .client
             .put_new(&home.url_of(path.as_str()), &text, VCARD_TYPE)
             .await?;
-        Ok(path)
+        Ok(Created { path, etag })
     }
 
     pub(crate) async fn update_contact(
@@ -208,7 +206,8 @@ mod tests {
         let path = provider
             .create(&draft("Grace Hopper", &["grace@example.com"], &[]))
             .await
-            .expect("create");
+            .expect("create")
+            .path;
         assert!(
             path.as_str().starts_with("card/") && path.as_str().rsplit('.').next() == Some("vcf"),
             "{path:?}"

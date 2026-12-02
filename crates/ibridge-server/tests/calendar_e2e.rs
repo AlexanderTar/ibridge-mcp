@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ibridge_core::{
-    AppleId, Calendar, CalendarProvider, CompletedFilter, CoreError, Draft, ETag, Event,
+    AppleId, Calendar, CalendarProvider, CompletedFilter, CoreError, Created, Draft, ETag, Event,
     EventDraft, EventList, EventQuery, FlagChange, MailSearch, Mailbox, MessageId, Reminder,
     ReminderDraft, ReminderList, ReminderPage, RemindersProvider, ResourcePath, SkipReason,
     Skipped, UPGRADED_LISTS_NOTE, UpdateScope, decode_resource,
@@ -203,7 +203,7 @@ impl CalendarProvider for Fake {
         &self,
         calendar: &ResourcePath,
         draft: &EventDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    ) -> Result<Created, CoreError> {
         locked(&self.creates).push(draft.clone());
         let guests = draft.attendees.clone().unwrap_or_default();
         if guests.iter().any(|guest| guest == BAD_GUEST) {
@@ -231,7 +231,10 @@ impl CalendarProvider for Fake {
             attendees: guests,
             alarms: Vec::new(),
         });
-        Ok(created)
+        Ok(Created {
+            path: created,
+            etag: etag(1),
+        })
     }
 
     async fn update_event(
@@ -321,7 +324,7 @@ impl RemindersProvider for Fake {
         &self,
         list: &ResourcePath,
         draft: &ReminderDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    ) -> Result<Created, CoreError> {
         let mut reminders = locked(&self.reminders);
         let created = path(&format!("{}new-{}.ics", list.as_str(), reminders.len()));
         reminders.push(Reminder {
@@ -333,7 +336,10 @@ impl RemindersProvider for Fake {
             priority: draft.priority,
             completed: draft.completed,
         });
-        Ok(created)
+        Ok(Created {
+            path: created,
+            etag: etag(1),
+        })
     }
 
     async fn update(

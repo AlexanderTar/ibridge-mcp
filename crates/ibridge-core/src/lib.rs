@@ -20,7 +20,7 @@ pub use contacts::{
     GroupRef, LabeledValue,
 };
 pub use error::{CoreError, IdError, ParseError};
-pub use ids::{ETag, ResourcePath, decode, decode_resource, encode, encode_resource};
+pub use ids::{Created, ETag, ResourcePath, decode, decode_resource, encode, encode_resource};
 pub use mail::{
     Attachment, AttachmentInfo, AttachmentRead, Draft, FlagChange, MailPage, MailProvider,
     MailSearch, Mailbox, MailboxPath, MailboxRole, Message, MessageId, MessageSummary,
@@ -105,7 +105,7 @@ mod provider_tests {
             &self,
             _calendar: &super::ResourcePath,
             _draft: &super::EventDraft,
-        ) -> Result<super::ResourcePath, CoreError> {
+        ) -> Result<super::Created, CoreError> {
             Err(CoreError::Unsupported("null"))
         }
         async fn update_event(
@@ -148,7 +148,7 @@ mod provider_tests {
             &self,
             _list: &super::ResourcePath,
             _draft: &super::ReminderDraft,
-        ) -> Result<super::ResourcePath, CoreError> {
+        ) -> Result<super::Created, CoreError> {
             Err(CoreError::Unsupported("null"))
         }
         async fn update(
@@ -179,10 +179,7 @@ mod provider_tests {
         async fn get(&self, _path: &super::ResourcePath) -> Result<super::Contact, CoreError> {
             Err(CoreError::Unsupported("null"))
         }
-        async fn create(
-            &self,
-            _draft: &super::ContactDraft,
-        ) -> Result<super::ResourcePath, CoreError> {
+        async fn create(&self, _draft: &super::ContactDraft) -> Result<super::Created, CoreError> {
             Err(CoreError::Unsupported("null"))
         }
         async fn update(

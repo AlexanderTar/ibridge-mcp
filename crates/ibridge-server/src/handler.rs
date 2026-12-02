@@ -8,12 +8,13 @@ use std::sync::Arc;
 
 use ibridge_core::{
     AttachmentRead, CalendarProvider, ContactsProvider, CoreError, Draft, FlagChange, MailSearch,
-    Mailbox, MailboxPath, MailboxRole, Message, MessageId, MessageSummary, OneClickFailure,
-    RemindersProvider, Unsubscribe, UnsubscribeMethod, decode, encode, is_native_image,
+    Mailbox, MailboxPath, MailboxRole, Message, MessageId, MessageSummary, NativeKind,
+    OneClickFailure, RemindersProvider, Unsubscribe, UnsubscribeMethod, decode, encode,
+    native_kind,
 };
 use rmcp::handler::server::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, ErrorData, Tool};
+use rmcp::model::{CallToolResult, ContentBlock, ErrorData, ResourceContents, Tool};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -457,7 +458,7 @@ where
         let offset = body_offset(params.offset)?;
         let _permit = self.permit().await?;
         let read = if params.form == AttachmentForm::Auto {
-            AttachmentRead::WholeImage
+            AttachmentRead::Whole
         } else {
             AttachmentRead::Page
         };
@@ -468,11 +469,12 @@ where
         );
         let part = fetched.attachment;
         let is_binary = part.bytes.is_some();
-        let whole_image = is_binary
+        let native = native_kind(&part.info.content_type);
+        let whole_native = is_binary
             && offset == 0
             && fetched.next_offset.is_none()
             && params.form == AttachmentForm::Auto
-            && is_native_image(&part.info.content_type)
+            && native.is_some()
             && part
                 .bytes
                 .as_ref()
@@ -487,8 +489,17 @@ where
             }),
             next_offset: widen(fetched.next_offset),
         };
-        if whole_image && let Some(data) = out.bytes_base64.take() {
-            return Ok(image_result(&out, data, &part.info.content_type));
+        if whole_native
+            && let Some(kind) = native
+            && let Some(data) = out.bytes_base64.take()
+        {
+            return Ok(native_result(
+                &out,
+                data,
+                &part.info.content_type,
+                kind,
+                &params,
+            ));
         }
         if is_binary {
             return binary_page(out, params.form);
@@ -833,22 +844,39 @@ fn binary_page(mut out: AttachmentOut, form: AttachmentForm) -> Result<CallToolR
     Ok(result)
 }
 
-/// A native image: one image block that holds the file, and metadata-only structured content.
-fn image_result(out: &AttachmentOut, data: String, content_type: &str) -> CallToolResult {
+/// A whole image or document: one image block or one embedded resource that holds the file,
+/// and metadata-only structured content. The resource uri names the message and the part.
+fn native_result(
+    out: &AttachmentOut,
+    data: String,
+    content_type: &str,
+    kind: NativeKind,
+    params: &GetAttachmentParams,
+) -> CallToolResult {
     let mime = content_type
         .split(';')
         .next()
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
+    let (word, block) = match kind {
+        NativeKind::Document => (
+            "document",
+            ContentBlock::resource(
+                ResourceContents::blob(
+                    data,
+                    format!("ibridge://attachment/{}/{}", params.id, params.part),
+                )
+                .with_mime_type(mime),
+            ),
+        ),
+        _ => ("image", ContentBlock::image(data, mime)),
+    };
     let summary = format!(
-        "image attachment of {} bytes, returned as an image",
+        "{word} attachment of {} bytes, returned as {word}",
         out.size
     );
-    let mut result = CallToolResult::success(vec![
-        ContentBlock::text(summary),
-        ContentBlock::image(data, mime),
-    ]);
+    let mut result = CallToolResult::success(vec![ContentBlock::text(summary), block]);
     result.structured_content = serde_json::to_value(out).ok();
     result
 }

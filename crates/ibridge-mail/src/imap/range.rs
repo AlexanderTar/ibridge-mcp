@@ -14,8 +14,7 @@ use async_imap::imap_proto::{
 };
 use base64::Engine as _;
 use ibridge_core::{
-    Attachment, AttachmentInfo, AttachmentRead, CoreError, MessageId, NATIVE_IMAGE_MAX_BYTES,
-    is_native_image,
+    Attachment, AttachmentInfo, AttachmentRead, CoreError, MessageId, NATIVE_MAX_BYTES, native_kind,
 };
 
 use super::fetch::{FetchedAttachment, select};
@@ -42,16 +41,16 @@ enum Shape {
 enum Window {
     /// One page.
     Page,
-    /// The whole part if it is at most [`NATIVE_IMAGE_MAX_BYTES`], otherwise one page.
-    Image,
+    /// The whole part if it is at most [`NATIVE_MAX_BYTES`], otherwise one page.
+    Whole,
 }
 
 impl Window {
     /// Decoded bytes to take from a part of `size`.
     fn bytes(self, size: usize) -> usize {
         match self {
-            Self::Image if size <= NATIVE_IMAGE_MAX_BYTES => size,
-            Self::Image | Self::Page => mime::BINARY_WINDOW,
+            Self::Whole if size <= NATIVE_MAX_BYTES => size,
+            Self::Whole | Self::Page => mime::BINARY_WINDOW,
         }
     }
 }
@@ -94,13 +93,14 @@ pub(super) async fn read_page<C: Connect>(
     let Some(info) = mime::part_info(&header, part, 0) else {
         return Ok(None);
     };
-    let window =
-        if read == AttachmentRead::WholeImage && offset == 0 && is_native_image(&info.content_type)
-        {
-            Window::Image
-        } else {
-            Window::Page
-        };
+    let window = if read == AttachmentRead::Whole
+        && offset == 0
+        && native_kind(&info.content_type).is_some()
+    {
+        Window::Whole
+    } else {
+        Window::Page
+    };
     let page = if probe.len() >= octets {
         whole_in_probe(&probe[..octets], encoding, offset, window)
     } else {
@@ -204,7 +204,7 @@ async fn base64_page<C: Connect>(
     let tail_start = octets.saturating_sub(stride + 2);
     let tail_range = (tail_start, octets - tail_start);
     let mut size = None;
-    if matches!(want, Window::Image) {
+    if matches!(want, Window::Whole) {
         let Some(mut read) = fetch_ranges(lease, id, part, &[tail_range]).await? else {
             return Ok(None);
         };

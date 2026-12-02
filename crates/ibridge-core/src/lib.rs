@@ -24,8 +24,8 @@ pub use ids::{ETag, ResourcePath, decode, decode_resource, encode, encode_resour
 pub use mail::{
     Attachment, AttachmentInfo, AttachmentRead, Draft, FlagChange, MailPage, MailProvider,
     MailSearch, Mailbox, MailboxPath, MailboxRole, Message, MessageId, MessageSummary,
-    NATIVE_IMAGE_MAX_BYTES, OneClickFailure, Uid, UidValidity, Unsubscribe, UnsubscribeMail,
-    UnsubscribeMethod, is_native_image,
+    NATIVE_MAX_BYTES, NativeKind, OneClickFailure, Uid, UidValidity, Unsubscribe, UnsubscribeMail,
+    UnsubscribeMethod, native_kind,
 };
 
 #[cfg(test)]

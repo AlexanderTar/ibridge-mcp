@@ -10,7 +10,7 @@ use base64::Engine as _;
 use ibridge_auth::Credentials;
 use ibridge_core::{
     AppleId, Attachment, AttachmentInfo, AttachmentRead, CoreError, Draft, FlagChange, MailSearch,
-    Mailbox, MailboxPath, MessageId, NATIVE_IMAGE_MAX_BYTES, Uid, UidValidity, encode,
+    Mailbox, MailboxPath, MessageId, NATIVE_MAX_BYTES, Uid, UidValidity, encode,
 };
 use ibridge_mail::{Connect, ImapPool};
 use ibridge_server::{
@@ -19,7 +19,7 @@ use ibridge_server::{
 };
 use ibridge_testkit::imap_fake::{FakeImap, FakeScript};
 use ibridge_testkit::pattern_bytes;
-use rmcp::model::{CallToolRequestParams, CallToolResult};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ResourceContents};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use tokio::io::DuplexStream;
@@ -353,20 +353,20 @@ async fn client_with_image(len: usize) -> Client {
 
 #[tokio::test]
 async fn an_image_of_the_largest_native_size_is_one_image_block() {
-    let client = client_with_image(NATIVE_IMAGE_MAX_BYTES).await;
+    let client = client_with_image(NATIVE_MAX_BYTES).await;
     let result = get_attachment(&client, 82, "2", 0, serde_json::json!({})).await;
     assert_eq!(result.is_error, Some(false), "{result:?}");
     let blocks = images(&result);
     assert_eq!(blocks.len(), 1, "one image block");
     assert!(
-        blocks[0].1 == pattern_bytes(NATIVE_IMAGE_MAX_BYTES),
+        blocks[0].1 == pattern_bytes(NATIVE_MAX_BYTES),
         "the whole image, byte for byte"
     );
 }
 
 #[tokio::test]
 async fn an_image_one_byte_over_the_ceiling_is_paged_like_any_binary() {
-    let client = client_with_image(NATIVE_IMAGE_MAX_BYTES + 1).await;
+    let client = client_with_image(NATIVE_MAX_BYTES + 1).await;
     let first = get_attachment(&client, 82, "2", 0, serde_json::json!({})).await;
     assert_eq!(first.is_error, Some(false), "{first:?}");
     assert!(
@@ -379,7 +379,7 @@ async fn an_image_one_byte_over_the_ceiling_is_paged_like_any_binary() {
     );
     assert_eq!(
         bytes_in_text(&first),
-        pattern_bytes(NATIVE_IMAGE_MAX_BYTES + 1)[..16_384]
+        pattern_bytes(NATIVE_MAX_BYTES + 1)[..16_384]
     );
 }
 
@@ -402,17 +402,94 @@ async fn an_image_read_from_an_offset_or_in_bytes_form_is_a_page() {
 }
 
 #[tokio::test]
-async fn a_document_is_still_paged() {
+async fn a_binary_that_is_neither_an_image_nor_a_pdf_is_paged() {
     let (_fake, client) = imap_client().await;
     let result = get_attachment(&client, 81, "2", 0, serde_json::json!({})).await;
-    assert!(images(&result).is_empty(), "a PDF is not an image block");
     assert!(
         result
             .content
             .iter()
             .all(|block| block.as_image().is_none() && block.as_resource().is_none()),
-        "no native block for a document"
+        "a zip has no native block"
     );
+    assert_eq!(bytes_in_text(&result), pattern_bytes(100_000)[..16_384]);
+}
+
+/// The embedded resources of a result as `(uri, mime type, bytes)`.
+fn resources(result: &CallToolResult) -> Vec<(String, Option<String>, Vec<u8>)> {
+    result
+        .content
+        .iter()
+        .filter_map(|block| block.as_resource())
+        .filter_map(|embedded| match &embedded.resource {
+            ResourceContents::BlobResourceContents {
+                uri,
+                mime_type,
+                blob,
+                ..
+            } => Some((uri.clone(), mime_type.clone(), decode(blob))),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_pdf_comes_back_as_one_embedded_resource_and_metadata_only() {
+    let (fake, client) = imap_client().await;
+    let result = get_attachment(&client, 86, "2", 0, serde_json::json!({})).await;
+    assert_eq!(result.is_error, Some(false), "{result:?}");
+    let blocks = resources(&result);
+    assert_eq!(blocks.len(), 1, "one embedded resource");
+    assert_eq!(blocks[0].1.as_deref(), Some("application/pdf"));
+    assert!(
+        blocks[0].2 == pattern_bytes(100_000),
+        "the whole file, byte for byte"
+    );
+    assert_eq!(
+        blocks[0].0,
+        format!("ibridge://attachment/{}/2", message_id(86)),
+        "the uri names the message and the part"
+    );
+    let structured = result
+        .structured_content
+        .clone()
+        .expect("structured content");
+    assert!(
+        structured["bytes_base64"].is_null(),
+        "no bytes in structured content"
+    );
+    assert!(
+        structured["next_offset"].is_null(),
+        "nothing is left to page"
+    );
+    assert_eq!(structured["size"], 100_000);
+    assert!(
+        texts(&result).iter().all(|text| text.len() < 1_000),
+        "the text blocks carry no bytes"
+    );
+    assert!(
+        fake.lines()
+            .iter()
+            .all(|line| !line.contains("BODY.PEEK[]")),
+        "the document is read by range, not from the whole message"
+    );
+}
+
+#[tokio::test]
+async fn a_pdf_read_from_an_offset_or_in_bytes_form_is_a_page() {
+    let (_fake, client) = imap_client().await;
+    let later = get_attachment(&client, 86, "2", 16_384, serde_json::json!({})).await;
+    assert!(resources(&later).is_empty(), "an offset asks for a page");
+    assert_eq!(
+        bytes_in_text(&later),
+        pattern_bytes(100_000)[16_384..32_768]
+    );
+    let bytes = get_attachment(&client, 86, "2", 0, serde_json::json!({ "form": "bytes" })).await;
+    assert!(
+        resources(&bytes).is_empty(),
+        "the bytes form never returns a resource"
+    );
+    assert!(bytes.structured_content.as_ref().expect("structured")["bytes_base64"].is_string());
 }
 
 #[tokio::test]

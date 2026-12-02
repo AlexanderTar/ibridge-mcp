@@ -94,8 +94,8 @@ pub struct FakeScript {
     /// `https` link and a mailto, no `List-Unsubscribe-Post`. UID 77 has an `https` link and `List-Unsubscribe-Post`,
     /// no mailto. UID 78 has a mailto with a subject and a body, nothing else. They are not search hits.
     pub unsubscribe_messages: bool,
-    /// Inbox UIDs 80 to 85 carry one attachment each, as part 2 of a `multipart/mixed` message,
-    /// base64 encoded: a 3,000 byte PNG (80), a 100,000 byte PDF (81), a 9,000 byte PDF with
+    /// Inbox UIDs 80 to 86 carry one attachment each, as part 2 of a `multipart/mixed` message,
+    /// base64 encoded: a 3,000 byte PNG (80), a 100,000 byte zip (81), a 100,000 byte PDF (86), a 9,000 byte PDF with
     /// 64 character lines (83), a 9,000 byte PDF with lines of different lengths (84) and a
     /// 9,000 byte PNG with lines of different lengths (85).
     /// UID 82 is a PNG of `oversize_image` bytes when that is set. The decoded bytes are
@@ -976,7 +976,7 @@ fn headed(content_type: &str, headers: &str, body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-const ATTACHMENT_UIDS: [u32; 6] = [80, 81, 82, 83, 84, 85];
+const ATTACHMENT_UIDS: [u32; 7] = [80, 81, 82, 83, 84, 85, 86];
 
 /// The message with attachments at `uid`. UID 50 is always there.
 fn attachment_message(uid: u32, script: &FakeScript) -> Option<Built> {
@@ -1002,6 +1002,13 @@ fn attachment_message(uid: u32, script: &FakeScript) -> Option<Built> {
         _ if !script.attachment_messages => None,
         80 => Some(wrapped("image", "png", "pic.png", 3_000, Wrap::Lines(76))),
         81 => Some(wrapped(
+            "application",
+            "zip",
+            "data.zip",
+            100_000,
+            Wrap::Lines(76),
+        )),
+        86 => Some(wrapped(
             "application",
             "pdf",
             "doc.pdf",

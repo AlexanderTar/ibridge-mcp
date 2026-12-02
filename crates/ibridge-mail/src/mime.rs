@@ -5,8 +5,8 @@
 use std::borrow::Cow;
 
 use ibridge_core::{
-    Attachment, AttachmentInfo, AttachmentRead, CoreError, NATIVE_IMAGE_MAX_BYTES, Unsubscribe,
-    UnsubscribeMail, is_native_image,
+    Attachment, AttachmentInfo, AttachmentRead, CoreError, NATIVE_MAX_BYTES, Unsubscribe,
+    UnsubscribeMail, native_kind,
 };
 use mail_parser::decoders::html::html_to_text;
 use mail_parser::{AddressList, Message, MessageParser, MessagePart, PartKind};
@@ -280,10 +280,10 @@ pub(crate) fn read_attachment(
         ));
     }
     let decoded = found.decoded();
-    let whole = read == AttachmentRead::WholeImage
+    let whole = read == AttachmentRead::Whole
         && offset == 0
-        && is_native_image(&info.content_type)
-        && decoded.len() <= NATIVE_IMAGE_MAX_BYTES;
+        && native_kind(&info.content_type).is_some()
+        && decoded.len() <= NATIVE_MAX_BYTES;
     let window = if whole { decoded.len() } else { BINARY_WINDOW };
     let start = offset.min(decoded.len());
     let end = start.saturating_add(window).min(decoded.len());

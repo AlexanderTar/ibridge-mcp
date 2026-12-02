@@ -332,17 +332,32 @@ impl Unsubscribe {
     }
 }
 
-/// The largest image, in decoded bytes, a read returns whole. An image above it is read in
-/// pages like any other binary file.
-pub const NATIVE_IMAGE_MAX_BYTES: usize = 1 << 20;
+/// The largest attachment, in decoded bytes, a read returns whole as an image or a document.
+/// A larger one is read in pages like any other binary file.
+pub const NATIVE_MAX_BYTES: usize = 1 << 20;
 
-/// Whether `content_type` is an image a client can show as an image: PNG, JPEG, GIF or WebP.
+/// What a client can show of an attachment without the caller decoding it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NativeKind {
+    /// PNG, JPEG, GIF or WebP, shown as an image.
+    Image,
+    /// PDF, handed over as an embedded document.
+    Document,
+}
+
+/// The [`NativeKind`] of `content_type`, if it has one.
 #[must_use]
-pub fn is_native_image(content_type: &str) -> bool {
+pub fn native_kind(content_type: &str) -> Option<NativeKind> {
     let kind = content_type.split(';').next().unwrap_or_default().trim();
-    ["image/png", "image/jpeg", "image/gif", "image/webp"]
-        .iter()
-        .any(|native| kind.eq_ignore_ascii_case(native))
+    let is = |names: &[&str]| names.iter().any(|name| kind.eq_ignore_ascii_case(name));
+    if is(&["image/png", "image/jpeg", "image/gif", "image/webp"]) {
+        Some(NativeKind::Image)
+    } else if is(&["application/pdf"]) {
+        Some(NativeKind::Document)
+    } else {
+        None
+    }
 }
 
 /// What a read of a binary attachment may return.
@@ -351,9 +366,9 @@ pub fn is_native_image(content_type: &str) -> bool {
 pub enum AttachmentRead {
     /// One page of up to 16 KiB from the offset.
     Page,
-    /// The whole part, when it is an image [`is_native_image`] names of at most
-    /// [`NATIVE_IMAGE_MAX_BYTES`] and the offset is 0. Anything else is one page.
-    WholeImage,
+    /// The whole part, when [`native_kind`] names it, it is at most [`NATIVE_MAX_BYTES`] and
+    /// the offset is 0. Anything else is one page.
+    Whole,
 }
 
 /// A fetched attachment.

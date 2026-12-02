@@ -61,7 +61,7 @@ impl<C: Connect> ImapPool<C> {
 
     /// Fetches one attachment. `offset` is a Unicode scalar index into a text part, or a
     /// byte offset into a binary one, which comes back 16 KiB at a time, or whole for a
-    /// native image when `read` is [`AttachmentRead::WholeImage`].
+    /// native image when `read` is [`AttachmentRead::Whole`].
     ///
     /// # Errors
     ///
@@ -544,7 +544,7 @@ mod tests {
     async fn the_listing_and_the_page_name_the_part_by_its_imap_section() {
         let (_fake, pooled) = pool(attachments());
         let listed = pooled
-            .get_message(&message_id(81), 0)
+            .get_message(&message_id(86), 0)
             .await
             .expect("the message")
             .message
@@ -556,7 +556,7 @@ mod tests {
         assert_eq!(file.part, "2", "the second child of the multipart");
         assert_eq!(file.size, 100_000);
         let page = pooled
-            .get_attachment(&message_id(81), &file.part, 0, AttachmentRead::Page)
+            .get_attachment(&message_id(86), &file.part, 0, AttachmentRead::Page)
             .await
             .expect("the part from the listing");
         let info = page.attachment.info;

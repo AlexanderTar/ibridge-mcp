@@ -770,6 +770,11 @@ async fn e2e_create_then_list_event() {
             .as_str(),
         "work/new-0.ics"
     );
+    assert_eq!(
+        structured(&created)["etag"],
+        "\"v1\"",
+        "the create answer carries the etag an update or delete needs"
+    );
 
     let listed = call(
         &client,
@@ -799,6 +804,22 @@ async fn e2e_create_then_list_event() {
         .await
         .expect_err("a malformed id is invalid params, not a lookup");
     assert!(rejected.to_string().contains("invalid id"), "{rejected}");
+}
+
+#[tokio::test]
+async fn a_created_reminder_answers_with_the_etag_to_change_it_with() {
+    let client = connect(
+        IbridgeServer::read_write(account(), Arc::new(NoMail))
+            .with_calendar(Arc::new(Fake::default())),
+    )
+    .await;
+    let created = call(
+        &client,
+        "reminders_create",
+        serde_json::json!({ "list": ibridge_core::encode_resource(&path("tasks/")), "title": "Buy milk" }),
+    )
+    .await;
+    assert_eq!(structured(&created)["etag"], "\"v1\"");
 }
 
 #[tokio::test]

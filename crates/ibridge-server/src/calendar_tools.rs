@@ -273,7 +273,7 @@ where
         respond(
             &WriteOut {
                 id: encode_resource(&created.path),
-                etag: None,
+                etag: Some(created.etag.as_str().to_owned()),
             },
             "event created".to_owned(),
         )
@@ -470,7 +470,7 @@ where
         respond(
             &WriteOut {
                 id: encode_resource(&created.path),
-                etag: None,
+                etag: Some(created.etag.as_str().to_owned()),
             },
             "reminder created".to_owned(),
         )

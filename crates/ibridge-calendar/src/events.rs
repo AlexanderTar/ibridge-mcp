@@ -808,6 +808,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_created_event_can_be_changed_with_the_etag_create_returned() {
+        let (fake, provider) = setup().await;
+        fake.put_answers_without_etag();
+        let created = provider
+            .create_event(&work(), &draft("Lunch", "2026-11-16T12:00:00Z", ""))
+            .await
+            .expect("create when the PUT reply has no ETag");
+        let moved = draft("Lunch", "2026-11-16T13:00:00Z", "2026-11-16T14:00:00Z");
+        provider
+            .update_event(&created.path, &created.etag, &moved, &UpdateScope::Series)
+            .await
+            .expect("the etag create returned is the stored one, so the update matches");
+        let file = created
+            .path
+            .as_str()
+            .strip_prefix("work/")
+            .expect("under the collection");
+        let body = fake.body("work", file).expect("stored");
+        assert!(body.contains("20261116T130000Z"), "{body}");
+    }
+
+    #[tokio::test]
     async fn create_always_writes_dtend() {
         let (fake, provider) = setup().await;
         let utc = provider

@@ -230,6 +230,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_created_reminder_can_be_completed_with_the_etag_create_returned() {
+        let (fake, provider) = with_lists().await;
+        fake.put_answers_without_etag();
+        let created = provider
+            .create(&path("tasks/"), &draft("Buy milk"))
+            .await
+            .expect("create when the PUT reply has no ETag");
+        let done = ReminderDraft {
+            completed: true,
+            ..draft("Buy milk")
+        };
+        provider
+            .update(&created.path, &created.etag, &done)
+            .await
+            .expect("the etag create returned is the stored one, so the update matches");
+        let file = created
+            .path
+            .as_str()
+            .strip_prefix("tasks/")
+            .expect("under the list");
+        let body = fake.body("tasks", file).expect("stored");
+        assert!(body.contains("STATUS:COMPLETED"), "{body}");
+    }
+
+    #[tokio::test]
     async fn listing_reminders_does_not_count_the_lists_own_row_as_skipped() {
         let (fake, provider) = with_lists().await;
         fake.report_lists_the_collection();

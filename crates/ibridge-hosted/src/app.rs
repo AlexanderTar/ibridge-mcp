@@ -33,12 +33,18 @@ pub async fn app<B: Backend>(
     info: ServerConfig,
     guards: &Guards,
 ) -> Result<Router, StoreError> {
-    let cache = Arc::new(AccountCache::new(
-        backend,
-        store.clone(),
-        config.url("/account"),
-    ));
+    let cache = Arc::new(account_cache(&config, &store, backend));
     app_over_cache(config, store, cache, checker, info, guards).await
+}
+
+/// The cache `app` serves: the account page for failed logins, and download links on.
+pub(crate) fn account_cache<B: Backend>(
+    config: &OAuthConfig,
+    store: &Store,
+    backend: B,
+) -> AccountCache<B> {
+    AccountCache::new(backend, store.clone(), config.url("/account"))
+        .download_links_at(config.url("/download/"))
 }
 
 /// [`app`] over a cache the caller built, so a test can set the cache's clock.

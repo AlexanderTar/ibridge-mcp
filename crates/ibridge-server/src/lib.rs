@@ -7,6 +7,7 @@ mod calendar_dto;
 mod calendar_tools;
 mod contacts_dto;
 mod contacts_tools;
+mod download;
 mod dto;
 mod error_map;
 mod handler;
@@ -28,6 +29,7 @@ pub use contacts_dto::{
     CreateContactParams, SearchContactsParams, SetGroupMembershipParams, UpdateContactParams,
 };
 pub use contacts_tools::NoContacts;
+pub use download::{DownloadLink, DownloadOffers, OfferFuture};
 pub use dto::{
     AttachmentForm, FlagParams, GetAttachmentParams, GetMessageParams, MoveParams,
     SaveAttachmentParams, SearchParams, SendParams,

@@ -4,7 +4,8 @@
 //! IMAP fake: what block types come back, that every byte is there once, and what the server
 //! asked IMAP for.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use base64::Engine as _;
 use ibridge_auth::Credentials;
@@ -14,8 +15,8 @@ use ibridge_core::{
 };
 use ibridge_mail::{Connect, ImapPool};
 use ibridge_server::{
-    AccountSnapshot, IbridgeServer, MailApi, MailBody, MailDest, MailHitPage, MailPart, SentMail,
-    ServiceStatus, Unsubscribed,
+    AccountSnapshot, DownloadLink, DownloadOffers, IbridgeServer, MailApi, MailBody, MailDest,
+    MailHitPage, MailPart, OfferFuture, SentMail, ServiceStatus, Unsubscribed,
 };
 use ibridge_testkit::imap_fake::{FakeImap, FakeScript};
 use ibridge_testkit::pattern_bytes;
@@ -135,7 +136,18 @@ type Client = RunningService<RoleClient, ()>;
 
 /// A client of a server that reads mail through `backend`.
 async fn connect<M: MailApi + Send + Sync + 'static>(backend: M) -> Client {
-    let server = IbridgeServer::read_write(account(), Arc::new(backend));
+    connect_with(backend, None).await
+}
+
+/// [`connect`], on a server that offers download links through `offers`.
+async fn connect_with<M: MailApi + Send + Sync + 'static>(
+    backend: M,
+    offers: Option<Arc<Offers>>,
+) -> Client {
+    let mut server = IbridgeServer::read_write(account(), Arc::new(backend));
+    if let Some(offers) = offers {
+        server = server.with_download_links(offers);
+    }
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
         let running = server.serve(server_io).await.expect("server starts");
@@ -144,8 +156,42 @@ async fn connect<M: MailApi + Send + Sync + 'static>(backend: M) -> Client {
     ().serve(client_io).await.expect("client starts")
 }
 
+const LINK: &str = "https://ibridge.example/download/ibd_TESTLINKTESTLINKTESTLINKTESTLINKTESTLINK1";
+
+/// Offers [`LINK`] for every file it is asked about, and remembers what it was asked.
+#[derive(Default)]
+struct Offers {
+    asked: Mutex<Vec<(String, String)>>,
+}
+
+impl Offers {
+    fn asked(&self) -> Vec<(String, String)> {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl DownloadOffers for Offers {
+    fn offer<'a>(&'a self, id: &'a MessageId, part: &'a str) -> OfferFuture<'a> {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((encode(id), part.to_owned()));
+        Box::pin(std::future::ready(Some(DownloadLink {
+            url: LINK.to_owned(),
+            expires_in: Duration::from_mins(5),
+        })))
+    }
+}
+
 /// A client over the real pool and a fake IMAP server with the attachment messages.
 async fn imap_client() -> (FakeImap, Client) {
+    imap_client_with(None).await
+}
+
+async fn imap_client_with(offers: Option<Arc<Offers>>) -> (FakeImap, Client) {
     let fake = FakeImap::spawn(FakeScript {
         attachment_messages: true,
         ..FakeScript::default()
@@ -155,7 +201,7 @@ async fn imap_client() -> (FakeImap, Client) {
         "test-secret",
     );
     let pool = ImapPool::new(credentials, Fake(fake.clone()));
-    (fake, connect(Backend(Some(pool))).await)
+    (fake, connect_with(Backend(Some(pool)), offers).await)
 }
 
 async fn get_attachment(
@@ -506,5 +552,91 @@ async fn an_image_whose_lines_cannot_be_mapped_is_still_returned_whole() {
     assert!(
         fake.lines().iter().any(|line| line.contains("BODY.PEEK[]")),
         "lines of different lengths are read from the whole message"
+    );
+}
+
+#[tokio::test]
+async fn the_first_page_of_a_large_file_comes_with_a_one_time_link() {
+    let offers = Arc::new(Offers::default());
+    let client = connect_with(Backend(None), Some(Arc::clone(&offers))).await;
+
+    let result = get_attachment(&client, 7, "2", 0, serde_json::json!({})).await;
+
+    assert_eq!(result.is_error, Some(false), "{result:?}");
+    let structured = result.structured_content.clone().expect("structured");
+    assert_eq!(structured["download_url"], LINK);
+    assert_eq!(structured["download_expires_in_seconds"], 300);
+    assert_eq!(structured["next_offset"], 16_384, "the page is still there");
+    assert_eq!(
+        bytes_in_text(&result),
+        pattern_bytes(16_384),
+        "the first page is in the text, as before"
+    );
+    let everything = texts(&result).join("\n");
+    assert_eq!(
+        everything.matches(LINK).count(),
+        1,
+        "the link is in the summary once, not repeated in the page's JSON: {everything}"
+    );
+    assert_eq!(
+        offers.asked(),
+        vec![(message_id(7), "2".to_owned())],
+        "the link is for this message and part"
+    );
+}
+
+#[tokio::test]
+async fn the_bytes_form_gets_the_link_too_and_a_later_page_does_not() {
+    let offers = Arc::new(Offers::default());
+    let client = connect_with(Backend(None), Some(Arc::clone(&offers))).await;
+
+    let bytes = get_attachment(&client, 7, "2", 0, serde_json::json!({ "form": "bytes" })).await;
+    let later = get_attachment(&client, 7, "2", 16_384, serde_json::json!({})).await;
+
+    let first = bytes.structured_content.clone().expect("structured");
+    assert_eq!(
+        first["download_url"], LINK,
+        "scripts get the link in structured content"
+    );
+    assert!(first["bytes_base64"].is_string());
+    assert!(
+        texts(&bytes).join("").contains(LINK),
+        "and the summary names it, for a model reading the text"
+    );
+    let second = later.structured_content.expect("structured");
+    assert!(
+        second.get("download_url").is_none(),
+        "a later page mints no second link: {second}"
+    );
+    assert_eq!(offers.asked().len(), 1, "one link for the whole read");
+}
+
+#[tokio::test]
+async fn a_file_that_fits_in_a_few_pages_gets_no_link() {
+    let offers = Arc::new(Offers::default());
+    let (_fake, client) = imap_client_with(Some(Arc::clone(&offers))).await;
+
+    let pdf = get_attachment(&client, 81, "2", 0, serde_json::json!({ "form": "bytes" })).await;
+    let image = get_attachment(&client, 80, "2", 0, serde_json::json!({})).await;
+
+    for result in [&pdf, &image] {
+        assert_eq!(result.is_error, Some(false), "{result:?}");
+        let structured = result.structured_content.clone().expect("structured");
+        assert!(structured.get("download_url").is_none(), "{structured}");
+    }
+    assert!(offers.asked().is_empty(), "no link was even asked for");
+}
+
+#[tokio::test]
+async fn a_server_with_no_link_maker_offers_no_link() {
+    let client = connect(Backend(None)).await;
+
+    let result = get_attachment(&client, 7, "2", 0, serde_json::json!({})).await;
+
+    let structured = result.structured_content.clone().expect("structured");
+    assert!(structured.get("download_url").is_none(), "{structured}");
+    assert!(
+        !texts(&result).join("").contains("download"),
+        "the text says nothing of a link"
     );
 }

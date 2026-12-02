@@ -9,7 +9,8 @@ mod seal;
 mod services;
 mod users;
 
-pub(crate) use download::{DOWNLOAD_LINK_TTL, DownloadTarget, MintedLink};
+#[cfg(test)]
+pub(crate) use download::DOWNLOAD_LINK_TTL;
 pub(crate) use manage::{GrantKind, GrantSummary};
 pub use redact::{RedactingFields, redact};
 pub use services::Services;

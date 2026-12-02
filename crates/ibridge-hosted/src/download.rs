@@ -15,24 +15,26 @@
 //! nothing.
 
 use std::fmt::Write as _;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::Router;
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
-use ibridge_auth::{Credentials, LoginLog, with_call_credentials};
-use ibridge_core::{CoreError, decode};
-use ibridge_server::MailApi as _;
+use ibridge_auth::{Credentials, LoginLog, call_credentials, with_call_credentials};
+use ibridge_core::{CoreError, MessageId, decode, encode};
+use ibridge_server::{DownloadLink, DownloadOffers, MailApi as _, OfferFuture};
+use secrecy::ExposeSecret as _;
 use tokio::sync::Semaphore;
 
 use crate::limits::Limiter;
 use crate::oauth::{OAuthConfig, peer_budget, tracing_layer};
 use crate::provider::{AccountCache, Backend};
-use crate::store::Store;
+use crate::store::{GrantId, Store};
 
 /// Downloads that may run at once.
 const MAX_IN_FLIGHT: usize = 4;
@@ -40,6 +42,51 @@ const MAX_IN_FLIGHT: usize = 4;
 const PER_MINUTE: usize = 30;
 /// Characters of a file name that are kept.
 const NAME_CHARS: usize = 150;
+
+tokio::task_local! {
+    /// The grant whose tool call is running, so a link minted in it belongs to that grant.
+    static GRANT: GrantId;
+}
+
+/// Runs `work` as a call of `grant`.
+pub(crate) async fn with_grant<F: Future>(grant: GrantId, work: F) -> F::Output {
+    GRANT.scope(grant, work).await
+}
+
+/// Makes the links `mail_get_attachment` offers, for the grant and password of the running call.
+pub(crate) struct LinkOffers {
+    store: Store,
+    clock: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    base: String,
+}
+
+impl LinkOffers {
+    pub(crate) fn new(
+        store: Store,
+        clock: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+        base: String,
+    ) -> Self {
+        Self { store, clock, base }
+    }
+}
+
+impl DownloadOffers for LinkOffers {
+    fn offer<'a>(&'a self, id: &'a MessageId, part: &'a str) -> OfferFuture<'a> {
+        Box::pin(async move {
+            let grant = GRANT.try_with(|grant| *grant).ok()?;
+            let credentials = call_credentials(Credentials::duplicate)?;
+            let minted = self
+                .store
+                .mint_download_link(grant, &credentials, &encode(id), part, (self.clock)())
+                .await
+                .ok()?;
+            Some(DownloadLink {
+                url: format!("{}{}", self.base, minted.secret.expose_secret()),
+                expires_in: minted.expires_in,
+            })
+        })
+    }
+}
 
 /// What the route needs.
 struct Downloads<B: Backend> {
@@ -247,9 +294,9 @@ mod tests {
     use crate::limits::Guards;
     use crate::logging::json_subscriber;
     use crate::oauth::{Access, validated_by};
-    use crate::provider::{AccountCache, Backend, Providers};
+    use crate::provider::{Backend, Providers};
     use crate::store::{DOWNLOAD_LINK_TTL, GrantId, Scope, Store};
-    use crate::test_app::{AcceptAll, Captured, config, info, token};
+    use crate::test_app::{AcceptAll, Captured, call, config, info, token};
 
     const PASSWORD: &str = "abcd-efgh-ijkl-mnop";
     const FILE_NAME: &str = "Q3 report \"final\"\r\n../é\u{202e}.zip";
@@ -302,11 +349,27 @@ mod tests {
         async fn get_attachment(
             &self,
             _id: &MessageId,
-            _part: &str,
-            _offset: usize,
+            part: &str,
+            offset: usize,
             _read: ibridge_core::AttachmentRead,
         ) -> Result<MailPart, CoreError> {
-            Err(OFF)
+            if part != "2" {
+                return Err(CoreError::NotFound);
+            }
+            let end = (offset + 16_384).min(self.bytes.len());
+            Ok(MailPart {
+                attachment: Attachment {
+                    info: AttachmentInfo {
+                        part: "2".to_owned(),
+                        content_type: self.content_type.clone(),
+                        size: u64::try_from(self.bytes.len()).unwrap_or(u64::MAX),
+                        name: FILE_NAME.to_owned(),
+                    },
+                    text: None,
+                    bytes: Some(self.bytes[offset..end].to_vec()),
+                },
+                next_offset: (end < self.bytes.len()).then_some(end),
+            })
         }
 
         async fn get_attachment_bytes(
@@ -384,6 +447,8 @@ mod tests {
         mail: Arc<FileMail>,
         grant: GrantId,
         credentials: Credentials,
+        /// The access token of the grant, for tool calls.
+        bearer: String,
         /// Seconds the server's clock runs ahead of the real one.
         skew: Arc<AtomicU64>,
     }
@@ -427,25 +492,27 @@ mod tests {
     }
 
     async fn rig_with(content_type: &str, guards: &Guards) -> Rig {
+        rig_full(file_bytes(), content_type, guards).await
+    }
+
+    async fn rig_full(bytes: Vec<u8>, content_type: &str, guards: &Guards) -> Rig {
         let store = Store::memory().await.expect("store");
         let mail = Arc::new(FileMail {
-            bytes: file_bytes(),
+            bytes,
             content_type: content_type.to_owned(),
             passwords: Mutex::default(),
             hanging: AtomicUsize::new(0),
         });
         let skew = Arc::new(AtomicU64::new(0));
         let ahead = Arc::clone(&skew);
+        let config = config(Access::MultiTenant);
         let cache = Arc::new(
-            AccountCache::new(
-                FileBackend(Arc::clone(&mail)),
-                store.clone(),
-                "https://ibridge.example/account".to_owned(),
-            )
-            .clock(move || SystemTime::now() + Duration::from_secs(ahead.load(Ordering::SeqCst))),
+            crate::app::account_cache(&config, &store, FileBackend(Arc::clone(&mail))).clock(
+                move || SystemTime::now() + Duration::from_secs(ahead.load(Ordering::SeqCst)),
+            ),
         );
         let app = crate::app::app_over_cache(
-            config(Access::MultiTenant),
+            config,
             store.clone(),
             cache,
             validated_by(|_: &Credentials| AcceptAll),
@@ -465,6 +532,7 @@ mod tests {
             mail,
             grant: call.grant_id,
             credentials: Credentials::new(call.apple_id, call.secret),
+            bearer,
             skew,
         }
     }
@@ -768,5 +836,88 @@ mod tests {
                 "a log line carries {forbidden:?}:\n{text}"
             );
         }
+    }
+
+    /// The `structuredContent` of a tool reply, which may arrive bare or as one event-stream line.
+    fn structured(body: &str) -> serde_json::Value {
+        let payload = body
+            .lines()
+            .find_map(|line| line.strip_prefix("data:"))
+            .unwrap_or(body);
+        let reply: serde_json::Value = serde_json::from_str(payload.trim())
+            .unwrap_or_else(|error| panic!("a JSON reply ({error}): {body}"));
+        let result = reply.get("result").unwrap_or(&reply);
+        result["structuredContent"].clone()
+    }
+
+    fn message_token() -> String {
+        encode(&MessageId {
+            mailbox: MailboxPath::try_from("INBOX").expect("path"),
+            validity: UidValidity::try_from(1).expect("validity"),
+            uid: Uid::try_from(7).expect("uid"),
+        })
+    }
+
+    #[tokio::test]
+    async fn reading_a_large_attachment_returns_a_link_that_downloads_it_once() {
+        let rig = rig().await;
+
+        let (status, body) = call(
+            &rig.app,
+            &rig.bearer,
+            "mail_get_attachment",
+            &serde_json::json!({"id": message_token(), "part": "2"}),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let out = structured(&body);
+        assert_eq!(
+            out["next_offset"], 16_384,
+            "the first page is still there: {body}"
+        );
+        let url = out["download_url"].as_str().expect("a link");
+        assert!(
+            url.starts_with("https://ibridge.example/download/ibd_"),
+            "the link is on the public address: {url}"
+        );
+        assert_eq!(out["download_expires_in_seconds"], 300);
+        assert_eq!(rig.links().await, 1, "one sealed row backs it");
+        let granted: String = sqlx::query_scalar("SELECT lower(hex(grant_id)) FROM download_links")
+            .fetch_one(rig.store.pool())
+            .await
+            .expect("row");
+        assert_eq!(
+            granted,
+            format!("{:?}", rig.grant),
+            "it belongs to the grant that asked"
+        );
+
+        let path = url.strip_prefix("https://ibridge.example").expect("origin");
+        let first = send(&rig.app, Method::GET, path).await;
+        assert_eq!(first.status, StatusCode::OK);
+        assert!(first.body == file_bytes(), "the link sends the whole file");
+        let again = send(&rig.app, Method::GET, path).await;
+        assert_eq!(again.status, StatusCode::NOT_FOUND, "and only once");
+    }
+
+    #[tokio::test]
+    async fn a_file_under_the_page_fallback_threshold_gets_no_link() {
+        let small = file_bytes()[..200_000].to_vec();
+        let rig = rig_full(small, "application/zip", &Guards::default()).await;
+
+        let (status, body) = call(
+            &rig.app,
+            &rig.bearer,
+            "mail_get_attachment",
+            &serde_json::json!({"id": message_token(), "part": "2"}),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let out = structured(&body);
+        assert_eq!(out["next_offset"], 16_384, "it is paged: {body}");
+        assert!(out.get("download_url").is_none(), "no link: {body}");
+        assert_eq!(rig.links().await, 0, "and nothing was stored");
     }
 }

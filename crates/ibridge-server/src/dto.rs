@@ -249,6 +249,14 @@ pub(crate) struct AttachmentOut {
     pub(crate) bytes_base64: Option<String>,
     /// The `offset` of the next page, or null on the last page.
     pub(crate) next_offset: Option<u64>,
+    /// Hosted server only: a one-time `https` link that sends the whole file in one request,
+    /// given with the first page of a file over 1 MiB. Anyone who holds the link can download
+    /// the file once until it expires, so keep it out of anything you share.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) download_url: Option<String>,
+    /// How long `download_url` works, in seconds from now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) download_expires_in_seconds: Option<u64>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

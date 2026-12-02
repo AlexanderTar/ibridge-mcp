@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use ibridge_core::{
     AttachmentRead, CalendarProvider, ContactsProvider, CoreError, Draft, FlagChange, MailSearch,
-    Mailbox, MailboxPath, MailboxRole, Message, MessageId, MessageSummary, NativeKind,
-    OneClickFailure, RemindersProvider, Unsubscribe, UnsubscribeMethod, decode, encode,
+    Mailbox, MailboxPath, MailboxRole, Message, MessageId, MessageSummary, NATIVE_MAX_BYTES,
+    NativeKind, OneClickFailure, RemindersProvider, Unsubscribe, UnsubscribeMethod, decode, encode,
     native_kind,
 };
 use rmcp::handler::server::tool::ToolRouter;
@@ -21,6 +21,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::account::{AccountSnapshot, ServiceStatus};
 use crate::calendar_tools::{CALENDAR_TOOLS, CALENDAR_WRITE_TOOLS, NoCalendar};
 use crate::contacts_tools::{CONTACTS_TOOLS, CONTACTS_WRITE_TOOLS, NoContacts};
+use crate::download::DownloadOffers;
 use crate::dto::{
     AccountStatusOut, AttachmentForm, AttachmentInfoOut, AttachmentOut, FlagParams, FlagsOut,
     GetAttachmentParams, GetMessageParams, IdOut, MailboxListOut, MailboxOut, MessageOut, MoveOut,
@@ -86,12 +87,13 @@ enum Tools {
 }
 
 /// Which services' tools are listed, and where saved attachments go.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Tools3 {
     mail: Tools,
     calendar: Tools,
     contacts: Tools,
     downloads: Option<Arc<Path>>,
+    offers: Option<Arc<dyn DownloadOffers>>,
 }
 
 /// Who may call write tools.
@@ -119,6 +121,7 @@ pub struct IbridgeServer<M, C = NoCalendar, K = NoContacts> {
     calendar_tools: Tools,
     contacts_tools: Tools,
     downloads: Option<Arc<Path>>,
+    offers: Option<Arc<dyn DownloadOffers>>,
     gate: Arc<Semaphore>,
     router: ToolRouter<Self>,
 }
@@ -144,6 +147,7 @@ impl<M, C, K> Clone for IbridgeServer<M, C, K> {
             calendar_tools: self.calendar_tools,
             contacts_tools: self.contacts_tools,
             downloads: self.downloads.clone(),
+            offers: self.offers.clone(),
             gate: Arc::clone(&self.gate),
             router: self.router.clone(),
         }
@@ -202,6 +206,7 @@ where
                 calendar: Tools::Shown,
                 contacts: self.contacts_tools,
                 downloads: self.downloads,
+                offers: self.offers,
             },
         )
     }
@@ -223,6 +228,7 @@ where
                 calendar: self.calendar_tools,
                 contacts: Tools::Shown,
                 downloads: self.downloads,
+                offers: self.offers,
             },
         )
     }
@@ -236,6 +242,14 @@ where
         if self.access == Access::ReadWrite && self.mail_tools == Tools::Shown {
             self.router.enable_route(SAVE_ATTACHMENT);
         }
+        self
+    }
+
+    /// Offers a one-time download link with the first page of a large attachment, made by
+    /// `offers`. Only the hosted server calls this.
+    #[must_use]
+    pub fn with_download_links(mut self, offers: Arc<dyn DownloadOffers>) -> Self {
+        self.offers = Some(offers);
         self
     }
 
@@ -293,6 +307,7 @@ where
             calendar: Tools::Hidden,
             contacts: Tools::Hidden,
             downloads: None,
+            offers: None,
         };
         Self::build_with(access, account, mail, calendar, contacts, tools)
     }
@@ -310,6 +325,7 @@ where
             calendar: calendar_tools,
             contacts: contacts_tools,
             downloads,
+            offers,
         } = tools;
         let mut router = Self::tool_router() + Self::calendar_router() + Self::contacts_router();
         let mut hidden: Vec<&str> = Vec::new();
@@ -343,6 +359,7 @@ where
             calendar_tools,
             contacts_tools,
             downloads,
+            offers,
             gate: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
             router,
         }
@@ -488,7 +505,20 @@ where
                 base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)
             }),
             next_offset: widen(fetched.next_offset),
+            download_url: None,
+            download_expires_in_seconds: None,
         };
+        // A file above the most a client shows whole, read from its start, also gets a link that
+        // sends it in one request.
+        if is_binary
+            && offset == 0
+            && usize::try_from(part.info.size).map_or(true, |size| size > NATIVE_MAX_BYTES)
+            && let Some(offers) = &self.offers
+            && let Some(link) = offers.offer(&id, &params.part).await
+        {
+            out.download_url = Some(link.url);
+            out.download_expires_in_seconds = Some(link.expires_in.as_secs());
+        }
         if whole_native
             && let Some(kind) = native
             && let Some(data) = out.bytes_base64.take()
@@ -828,10 +858,21 @@ pub(crate) fn respond<T: serde::Serialize>(
 /// cap whatever the tokenizer does.
 fn binary_page(mut out: AttachmentOut, form: AttachmentForm) -> Result<CallToolResult, ErrorData> {
     let internal = |_| ErrorData::internal_error("internal error", None);
-    let summary = match out.next_offset {
+    let mut summary = match out.next_offset {
         Some(next) => format!("attachment page of {} bytes, next_offset {next}", out.size),
         None => format!("last attachment page of {} bytes", out.size),
     };
+    // The link is in the summary and in structured content, not in the page's JSON as well.
+    let link = out
+        .download_url
+        .take()
+        .zip(out.download_expires_in_seconds.take());
+    if let Some((url, seconds)) = &link {
+        summary = format!(
+            "{summary}. The whole file is one request at {url} (one use, valid {} minutes; fetch it with curl, and do not share it)",
+            seconds.div_ceil(60)
+        );
+    }
     let mut content = vec![ContentBlock::text(summary)];
     if form == AttachmentForm::Auto {
         content.push(ContentBlock::text(
@@ -839,6 +880,7 @@ fn binary_page(mut out: AttachmentOut, form: AttachmentForm) -> Result<CallToolR
         ));
         out.bytes_base64 = None;
     }
+    (out.download_url, out.download_expires_in_seconds) = link.unzip();
     let mut result = CallToolResult::success(content);
     result.structured_content = Some(serde_json::to_value(&out).map_err(internal)?);
     Ok(result)

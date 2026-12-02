@@ -36,6 +36,7 @@ use rmcp::service::RequestContext;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
+use crate::download::{LinkOffers, with_grant};
 use crate::middleware::CallAuth;
 use crate::server::{ScopedServers, ServerSource, call_auth};
 use crate::store::{GrantId, Services, Store};
@@ -115,7 +116,7 @@ impl Gate {
 struct Watch {
     store: Store,
     account_url: String,
-    clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
+    clock: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
 
 /// The cache's entries: one per account and per set of services its grants found on.
@@ -208,7 +209,7 @@ impl<S: ServerHandler> ServerHandler for Account<S> {
         let mut result = with_call_credentials(
             credentials,
             Arc::clone(&log),
-            self.inner.call_tool(request, context),
+            with_grant(grant, self.inner.call_tool(request, context)),
         )
         .await;
         self.gate.touch();
@@ -240,6 +241,8 @@ pub struct AccountCache<B: Backend> {
     backend: B,
     idle: Duration,
     watch: Arc<Watch>,
+    /// Where download links point, such as `https://mcp.ibridge.fyi/download/`, when they are on.
+    download_base: Option<String>,
     entries: Arc<Mutex<Entries<AccountServer<B>>>>,
 }
 
@@ -256,10 +259,19 @@ impl<B: Backend> AccountCache<B> {
             watch: Arc::new(Watch {
                 store,
                 account_url,
-                clock: Box::new(SystemTime::now),
+                clock: Arc::new(SystemTime::now),
             }),
+            download_base: None,
             entries: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Turns on one-time download links for large attachments. A link is `base` and the
+    /// link's secret, so `base` ends with a slash and names the download route.
+    #[must_use]
+    pub(crate) fn download_links_at(mut self, base: String) -> Self {
+        self.download_base = Some(base);
+        self
     }
 
     /// Drops an account's providers after `idle` with no calls.
@@ -276,7 +288,7 @@ impl<B: Backend> AccountCache<B> {
         self.watch = Arc::new(Watch {
             store: self.watch.store.clone(),
             account_url: self.watch.account_url.clone(),
-            clock: Box::new(clock),
+            clock: Arc::new(clock),
         });
         self
     }
@@ -387,6 +399,13 @@ impl<B: Backend> AccountCache<B> {
             }
             if services.contacts.is_some() {
                 inner = inner.without_contacts();
+            }
+            if let Some(base) = &self.download_base {
+                inner = inner.with_download_links(Arc::new(LinkOffers::new(
+                    self.watch.store.clone(),
+                    Arc::clone(&self.watch.clock),
+                    base.clone(),
+                )));
             }
             Account {
                 inner,

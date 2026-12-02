@@ -198,6 +198,22 @@ expression: tools
         "content_type": {
           "type": "string"
         },
+        "download_expires_in_seconds": {
+          "description": "How long `download_url` works, in seconds from now.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "download_url": {
+          "description": "Hosted server only: a one-time `https` link that sends the whole file in one request,\ngiven with the first page of a file over 1 MiB. Anyone who holds the link can download\nthe file once until it expires, so keep it out of anything you share.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "type": "string"
         },

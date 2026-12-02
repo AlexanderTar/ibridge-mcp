@@ -70,6 +70,25 @@ impl Store {
         settle(tx, result).await
     }
 
+    /// Deletes every link that has expired, and returns how many. A quiet server calls this on
+    /// a timer, so expired ciphertext does not wait for the next mint.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Internal`] when the database cannot be written.
+    pub(crate) async fn sweep_expired_download_links(
+        &self,
+        now: SystemTime,
+    ) -> Result<u64, StoreError> {
+        let now = unix(now)?;
+        let swept = sqlx::query("DELETE FROM download_links WHERE expires_at <= ?")
+            .bind(now)
+            .execute(self.pool())
+            .await
+            .map_err(internal)?;
+        Ok(swept.rows_affected())
+    }
+
     /// Opens a link once: the row is deleted whether it opens or not.
     ///
     /// # Errors
@@ -533,6 +552,35 @@ mod tests {
             .expect("a second link");
 
         assert_eq!(links(&store).await, 1, "only the new link is left");
+    }
+
+    #[tokio::test]
+    async fn the_sweep_removes_expired_links_and_keeps_live_ones() {
+        let (store, grant, credentials) = signed_in().await;
+        let old = mint(&store, grant, &credentials).await;
+        let live = store
+            .mint_download_link(grant, &credentials, "INBOX:43", "2", at(200))
+            .await
+            .expect("a later link");
+
+        let swept = store
+            .sweep_expired_download_links(at(DOWNLOAD_LINK_TTL.as_secs() + 1))
+            .await
+            .expect("sweep");
+
+        assert_eq!(swept, 1, "the old link went");
+        assert_eq!(links(&store).await, 1);
+        assert!(
+            store
+                .open_download_link(
+                    live.secret.expose_secret(),
+                    at(DOWNLOAD_LINK_TTL.as_secs() + 2)
+                )
+                .await
+                .is_ok(),
+            "the live link still opens"
+        );
+        drop(old);
     }
 
     #[tokio::test]

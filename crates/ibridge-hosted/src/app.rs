@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::Router;
 use rmcp::model::ServerConfig;
 
+use crate::download;
 use crate::health;
 use crate::limits::{Guards, around, limit_calls};
 use crate::oauth::{Evict, OAuthConfig, SignInCheck, router};
@@ -37,63 +38,42 @@ pub async fn app<B: Backend>(
         store.clone(),
         config.url("/account"),
     ));
+    app_over_cache(config, store, cache, checker, info, guards).await
+}
+
+/// [`app`] over a cache the caller built, so a test can set the cache's clock.
+pub(crate) async fn app_over_cache<B: Backend>(
+    config: OAuthConfig,
+    store: Store,
+    cache: Arc<AccountCache<B>>,
+    checker: impl SignInCheck,
+    info: ServerConfig,
+    guards: &Guards,
+) -> Result<Router, StoreError> {
     // The task ends when the cache, held by the handler, is dropped.
     drop(cache.spawn_sweeper());
     let evicting = Arc::clone(&cache);
     let evict: Evict = Arc::new(move |apple_id| evicting.drop_account(apple_id));
+    let downloads = download::routes(Arc::clone(&cache), store.clone(), &config);
     let mcp = limit_calls(mcp_router(cache, info, &config), guards);
     let oauth = router(config, &store, checker, evict, mcp).await?;
-    Ok(around(oauth.merge(health::routes(store)), guards))
+    Ok(around(
+        oauth.merge(health::routes(store)).merge(downloads),
+        guards,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-    use std::sync::{Arc, Mutex, PoisonError};
-
     use axum::http::StatusCode;
     use serde_json::{Value, json};
     use tracing::Level;
-    use tracing_subscriber::fmt::MakeWriter;
 
     use crate::logging::json_subscriber;
     use crate::store::{Scope, Store};
     use crate::test_app::{
-        SECRET_SUBJECT, app_over, call, rpc_request, send, token, token_after_check,
+        Captured, SECRET_SUBJECT, app_over, call, rpc_request, send, token, token_after_check,
     };
-
-    /// Collects what the subscriber writes.
-    #[derive(Clone, Default)]
-    struct Captured(Arc<Mutex<Vec<u8>>>);
-
-    impl Captured {
-        fn text(&self) -> String {
-            let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            String::from_utf8_lossy(&bytes).into_owned()
-        }
-    }
-
-    impl io::Write for Captured {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl MakeWriter<'_> for Captured {
-        type Writer = Self;
-
-        fn make_writer(&self) -> Self::Writer {
-            self.clone()
-        }
-    }
 
     #[tokio::test]
     async fn json_logs_no_message_content() {

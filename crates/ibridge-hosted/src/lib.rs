@@ -8,6 +8,7 @@ mod assets;
 mod backup;
 pub mod billing;
 mod config;
+mod download;
 #[cfg(test)]
 mod e2e;
 mod health;

@@ -226,25 +226,35 @@ impl FromRequestParts<Arc<Shared>> for Peer {
         parts: &mut Parts,
         shared: &Arc<Shared>,
     ) -> Result<Self, Self::Rejection> {
-        let forwarded = shared
-            .config
-            .is_behind_proxy()
-            .then(|| {
-                parts
-                    .headers
-                    .get("x-forwarded-for")
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.rsplit(',').next())
-                    .map(|entry| entry.trim().to_owned())
-            })
-            .flatten();
         let direct = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(addr)| addr.ip().to_string());
-        let peer = forwarded.or(direct).unwrap_or_else(|| "unknown".to_owned());
-        Ok(Self(budget_key(&peer)))
+            .map(|ConnectInfo(addr)| addr.ip());
+        Ok(Self(peer_budget(
+            shared.config.is_behind_proxy().then_some(&parts.headers),
+            direct,
+        )))
     }
+}
+
+/// The rate-limit key of a request: the last `X-Forwarded-For` entry of `proxied`, the headers
+/// of a request that came through a proxy the server trusts (`None` when it has none), or else
+/// the socket's address.
+pub(crate) fn peer_budget(
+    proxied: Option<&axum::http::HeaderMap>,
+    direct: Option<IpAddr>,
+) -> String {
+    let forwarded = proxied.and_then(|headers| {
+        headers
+            .get("x-forwarded-for")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.rsplit(',').next())
+            .map(|entry| entry.trim().to_owned())
+    });
+    let peer = forwarded
+        .or_else(|| direct.map(|ip| ip.to_string()))
+        .unwrap_or_else(|| "unknown".to_owned());
+    budget_key(&peer)
 }
 
 /// The key a peer's rate-limit budget is kept under. A client usually holds a whole

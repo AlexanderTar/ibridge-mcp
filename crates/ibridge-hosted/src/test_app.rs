@@ -2,7 +2,8 @@
 
 //! A hosted router over a fake mail backend, and helpers to call it.
 
-use std::sync::Arc;
+use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use axum::Router;
@@ -20,6 +21,7 @@ use ibridge_server::{
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
+use tracing_subscriber::fmt::MakeWriter;
 
 use crate::limits::Guards;
 use crate::oauth::{Access, OAuthConfig, validated_by};
@@ -301,4 +303,37 @@ pub(crate) async fn call(
 ) -> (StatusCode, String) {
     let reply = send(app, tool_request(bearer, name, arguments)).await;
     (reply.status, reply.text)
+}
+
+/// Collects what a test's log subscriber writes.
+#[derive(Clone, Default)]
+pub(crate) struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Captured {
+    pub(crate) fn text(&self) -> String {
+        let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+impl io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl MakeWriter<'_> for Captured {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self::Writer {
+        self.clone()
+    }
 }

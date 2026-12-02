@@ -39,9 +39,8 @@ impl<C: Connect> ImapPool<C> {
         id: &MessageId,
         offset: usize,
     ) -> Result<FetchedMessage, CoreError> {
-        // ponytail: every page refetches the whole message and decodes the whole part, so a
-        // 20 MB attachment costs about 1,300 full downloads. Fetch only the part
-        // (`BODY.PEEK[<part>]<offset.len>`) or cache the decoded part if large files matter.
+        // ponytail: every page of a long text body refetches the whole message. Attachments
+        // already read by byte range; fetch the text part the same way if long bodies matter.
         let body = load_body(self, id).await?;
         let parsed = mime::read_message(&body, offset).ok_or(CoreError::NotFound)?;
         Ok(FetchedMessage {

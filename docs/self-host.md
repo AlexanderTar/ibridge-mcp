@@ -93,6 +93,30 @@ curl -fsS http://localhost:8080/readyz    # prints ready: the database answers a
 
 Point a platform health check at `/readyz` and an uptime monitor at `/healthz`. Neither needs a token.
 
+## Outbound SMTP
+
+Sending mail needs the host to reach `smtp.mail.me.com` on port 587. Reading mail, calendars and contacts does not, so a host that blocks outbound SMTP looks healthy: sign-in works, `account_status` answers and every send fails. This happened to the public instance on Railway's Hobby plan, which blocks outbound TCP to ports 25, 465 and 587. The connection never reached Apple, and the failure stayed hidden until a user reported it. Some other platforms and plans block these ports too.
+
+Check from the host, with no account and no login:
+
+```sh
+nc -v -w 10 smtp.mail.me.com 587          # should print "succeeded" and a 220 greeting
+ibridge admin smtp-check                  # should print "ok: smtp.mail.me.com:587 answered ..."
+```
+
+`ibridge admin smtp-check` connects, upgrades with STARTTLS (the certificate is verified), says `EHLO` and quits. It sends no `AUTH`, needs no database and creates no `--data-dir`. It exits non-zero and names the step that failed:
+
+| Class | Meaning |
+| --- | --- |
+| `connect_refused` | The port is closed or refused. |
+| `timed_out` | No answer in 20 seconds. A host that silently drops outbound SMTP looks like this. |
+| `connect_failed` | No route, or the name did not resolve. |
+| `greeting` | The server accepted the connection but gave no usable greeting. |
+| `starttls_unsupported`, `starttls` | The server did not offer, or refused, STARTTLS. |
+| `tls` | The handshake failed: the certificate was not trusted or was for another host. |
+
+Make this check part of every deploy: a deploy check that only signs in and reads mail never touches SMTP. When it fails, move to a host that allows outbound 587 or a plan that does. When a send fails in a client, the tool error says whether the message was not sent (safe to try again) or unconfirmed (check before sending again), and the server logs one `tool call failed` line with the tool and the failure kind, for example `send_not_sent`.
+
 ## Suspend or delete an account
 
 Run the admin commands on the host, against the same data directory:

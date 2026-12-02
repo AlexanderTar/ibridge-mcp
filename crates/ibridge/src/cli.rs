@@ -99,6 +99,12 @@ pub(crate) enum AdminCommand {
         /// The user's Apple email or Firebase uid.
         user: String,
     },
+    /// Checks that this host can reach iCloud SMTP (smtp.mail.me.com:587), with no login.
+    ///
+    /// Connects, upgrades to TLS with the certificate checked, says EHLO and quits. It needs
+    /// no database and no credentials. Run it from the host after every deploy: some hosts
+    /// block outbound SMTP, and then sending mail fails while everything else works.
+    SmtpCheck,
 }
 
 #[cfg(feature = "http")]
@@ -232,6 +238,15 @@ mod tests {
             Cli::try_parse_from(["ibridge", "admin", "suspend"]).is_err(),
             "an address is required"
         );
+    }
+
+    #[test]
+    fn admin_smtp_check_takes_no_address_and_needs_no_data_dir() {
+        let cli = Cli::try_parse_from(["ibridge", "admin", "smtp-check"]).expect("parses");
+        let Command::Admin { action, .. } = cli.command else {
+            panic!("not the admin command");
+        };
+        assert!(matches!(action, AdminCommand::SmtpCheck));
     }
 
     #[test]

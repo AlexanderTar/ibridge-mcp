@@ -323,9 +323,18 @@ fn choose_collections<'a>(
         .iter()
         .map(|path| {
             let key = path.as_str().trim_end_matches('/');
-            all.iter()
-                .find(|c| c.path.as_str().trim_end_matches('/') == key && c.holds_events)
-                .ok_or(CoreError::NotFound)
+            let found = all
+                .iter()
+                .find(|c| c.path.as_str().trim_end_matches('/') == key)
+                .ok_or(CoreError::NotFound)?;
+            if found.holds_events {
+                Ok(found)
+            } else {
+                Err(CoreError::InvalidInput(
+                    "this is a reminders list, not a calendar; use reminders_list to read its reminders"
+                        .to_owned(),
+                ))
+            }
         })
         .collect()
 }
@@ -491,6 +500,31 @@ mod tests {
             Some("Asia/Tokyo"),
             "a custom TZID resolves to the IANA zone named in the VTIMEZONE"
         );
+    }
+
+    #[tokio::test]
+    async fn listing_events_of_a_reminders_list_says_to_use_reminders_list() {
+        let (fake, provider) = setup().await;
+        fake.add_collection("tasks", "Groceries", &["VTODO"]);
+        let mut query = query("2026-11-16T00:00:00Z", "2026-11-17T00:00:00Z");
+        query.calendars = vec![ResourcePath::try_from("tasks/").expect("path")];
+        let error = provider
+            .list_events(&query)
+            .await
+            .expect_err("a reminders list holds no events");
+        let CoreError::InvalidInput(message) = &error else {
+            panic!("a reminders list is bad input, not a missing calendar, got {error:?}");
+        };
+        assert!(
+            message.contains("reminders_list"),
+            "the error names the tool to use, got {message}"
+        );
+        query.calendars = vec![ResourcePath::try_from("nowhere/").expect("path")];
+        let missing = provider
+            .list_events(&query)
+            .await
+            .expect_err("no such calendar");
+        assert!(matches!(missing, CoreError::NotFound), "got {missing:?}");
     }
 
     #[tokio::test]

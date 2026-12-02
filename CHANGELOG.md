@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `mail_search` no longer drops every hit after a message whose header the IMAP reader cannot parse. iCloud writes a `Message-ID` that holds raw double quotes into the ENVELOPE, and the parser stopped there. The search no longer asks for the ENVELOPE; the sender and subject come from the message's own headers.
 - `calendar_list_events` and `reminders_list` no longer skip an item whose file name holds a colon or a percent escape: the name was decoded twice and then refused. A reminder list's own row is no longer counted as a skipped reminder. `warnings` still counts what was left out, and a new `skipped` list (up to 20) names each file and says why: no data, unreadable, unreadable name or incomplete recurrence.
 - `mail_get_attachment` reads a binary attachment of any size in pages. It used to refuse a binary part over 64 KiB. Each call returns up to 65,536 decoded bytes as `bytes_base64`; while `next_offset` is set, call again with `offset` set to it (a byte offset for binary parts), then decode each page and join them in order. `size` is the whole file's size. A page is about 87 KB of base64, well inside the 1 MiB hosted request limit. `mail_save_attachment` still writes the whole file to disk in one call.
+- `calendar_list_events` given a reminders list (a calendar that holds only reminders) now says it is a reminders list and to use `reminders_list`. It used to answer "not found".
 
 ## [1.1.0] - 2026-11-30
 

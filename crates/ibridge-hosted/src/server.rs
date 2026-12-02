@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use ibridge_server::http::{base_config, mcp_service};
+use ibridge_server::{log_failure, log_failure_kind};
 use rmcp::RoleServer;
 use rmcp::ServerHandler;
 use rmcp::model::{
@@ -168,11 +169,18 @@ impl<P: ServerSource> ServerHandler for HostedHandler<P> {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        // The tool's own server logs what fails inside it. This logs what stops a call first.
+        let tool = request.name.to_string();
+        let refused = |error: ErrorData| {
+            log_failure(&tool, &error);
+            error
+        };
         // `initialize`, discovery and `tools/list` need no plan; a call to a tool does.
-        if call_auth(&context)?.access() == Access::Denied {
+        if call_auth(&context).map_err(refused)?.access() == Access::Denied {
+            log_failure_kind(&tool, "no_plan");
             return Ok(self.no_plan());
         }
-        let (servers, scope) = self.server_for(&context)?;
+        let (servers, scope) = self.server_for(&context).map_err(refused)?;
         servers.for_scope(scope).call_tool(request, context).await
     }
 }

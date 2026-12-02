@@ -97,6 +97,29 @@ pub enum CoreError {
 }
 
 impl CoreError {
+    /// A short, fixed name for the kind of failure, for logs and metrics.
+    ///
+    /// It never carries the message, the protocol detail or a retry time, so it is safe
+    /// to log.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Auth => "auth",
+            Self::Network => "network",
+            Self::Protocol(_) => "protocol",
+            Self::NotFound => "not_found",
+            Self::Conflict => "conflict",
+            Self::Forbidden => "forbidden",
+            Self::RateLimited { .. } => "rate_limited",
+            Self::SendNotSent => "send_not_sent",
+            Self::SendUnconfirmed => "send_unconfirmed",
+            Self::Unsupported(_) => "unsupported",
+            Self::HostNotAllowed => "host_not_allowed",
+            Self::NotACalendar => "not_a_calendar",
+            Self::InvalidInput(_) => "invalid_input",
+        }
+    }
+
     /// Protocol detail, when this is [`CoreError::Protocol`].
     ///
     /// This is not included in [`Display`].

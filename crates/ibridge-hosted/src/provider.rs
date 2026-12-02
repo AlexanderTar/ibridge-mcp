@@ -25,7 +25,7 @@ use std::time::{Duration, SystemTime};
 
 use ibridge_auth::{LoginLog, with_call_credentials};
 use ibridge_core::{AppleId, CalendarProvider, ContactsProvider, RemindersProvider};
-use ibridge_server::{AccountSnapshot, IbridgeServer, MailApi, ServiceStatus};
+use ibridge_server::{AccountSnapshot, IbridgeServer, MailApi, ServiceStatus, log_failure};
 use rmcp::RoleServer;
 use rmcp::ServerHandler;
 use rmcp::model::{
@@ -196,14 +196,21 @@ impl<S: ServerHandler> ServerHandler for Account<S> {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let call = call_auth(&context)?;
+        // The inner server logs what fails inside it. This logs what stops a call first.
+        let tool = request.name.to_string();
+        let refused = |error: ErrorData| {
+            log_failure(&tool, &error);
+            error
+        };
+        let call = call_auth(&context).map_err(refused)?;
         let (credentials, grant) = (Arc::clone(call.credentials()), call.grant());
         let _permit = self
             .gate
             .permits
             .acquire()
             .await
-            .map_err(|_| ErrorData::internal_error("internal error", None))?;
+            .map_err(|_| ErrorData::internal_error("internal error", None))
+            .map_err(refused)?;
         // The password is visible to the providers for this call, and to nothing after it.
         let log = Arc::new(LoginLog::new());
         let mut result = with_call_credentials(

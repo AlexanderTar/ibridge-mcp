@@ -194,7 +194,7 @@ where
         respond(
             &WriteOut {
                 id: encode_resource(&created.path),
-                etag: None,
+                etag: Some(created.etag.as_str().to_owned()),
             },
             "contact created".to_owned(),
         )

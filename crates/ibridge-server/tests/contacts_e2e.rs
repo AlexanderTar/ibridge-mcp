@@ -511,6 +511,11 @@ async fn create_then_update_keeps_what_is_omitted() {
         decode_resource(structured(&created)["id"].as_str().expect("id")).expect("id"),
         path("card/new.vcf")
     );
+    assert_eq!(
+        structured(&created)["etag"],
+        "\"v1\"",
+        "the create answer carries the etag an update or delete needs"
+    );
 
     let id = id_of("card/ada.vcf");
     let stale = call(

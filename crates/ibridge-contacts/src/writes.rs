@@ -228,6 +228,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_created_contact_can_be_changed_with_the_etag_create_returned() {
+        let (fake, provider) = setup().await;
+        fake.put_answers_without_etag();
+        let created = provider
+            .create(&draft("Grace Hopper", &["grace@example.com"], &[]))
+            .await
+            .expect("create when the PUT reply has no ETag");
+        let renamed = ContactUpdate {
+            full_name: Some("Grace Murray Hopper".to_owned()),
+            ..ContactUpdate::default()
+        };
+        provider
+            .update(&created.path, &created.etag, &renamed)
+            .await
+            .expect("the etag create returned is the stored one, so the update matches");
+        let (_, file) = created
+            .path
+            .as_str()
+            .split_once('/')
+            .expect("book and file");
+        let stored = fake.body("card", file).expect("stored");
+        assert!(stored.contains("FN:Grace Murray Hopper\r\n"), "{stored:?}");
+    }
+
+    #[tokio::test]
     async fn delete_rereads_and_refuses_on_etag_mismatch() {
         let (fake, provider) = setup().await;
         let first = fake.put("card", "ada.vcf", &vcard(ADA));

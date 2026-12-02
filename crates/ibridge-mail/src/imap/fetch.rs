@@ -365,18 +365,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_attachment_binary_over_64k_refused() {
+    async fn a_binary_over_64k_is_read_in_pages_that_add_up_to_the_file() {
         let (_fake, pooled) = pool(FakeScript::default());
-        let error = pooled
-            .get_attachment(&message_id(50), "2", 0)
+        let whole = pooled
+            .get_attachment_bytes(&message_id(50), "2")
             .await
-            .expect_err("a binary over 64 KiB is refused");
-        assert!(matches!(error, CoreError::InvalidInput(_)), "got {error:?}");
-        let rendered = format!("{error} {error:?}");
-        assert!(
-            !rendered.contains("blob-byte"),
-            "the error must not include the attachment bytes, got {rendered}"
-        );
+            .expect("the whole file")
+            .bytes
+            .expect("bytes");
+        let mut joined = Vec::new();
+        let mut offset = 0;
+        let mut pages = 0;
+        loop {
+            let page = pooled
+                .get_attachment(&message_id(50), "2", offset)
+                .await
+                .expect("a binary over 64 KiB is read in pages");
+            let bytes = page.attachment.bytes.expect("a page of bytes");
+            assert!(bytes.len() <= 65_536, "a page is at most 64 KiB");
+            joined.extend_from_slice(&bytes);
+            pages += 1;
+            match page.next_offset {
+                Some(next) => {
+                    assert_eq!(next, joined.len(), "next_offset counts bytes read so far");
+                    offset = next;
+                }
+                None => break,
+            }
+            assert!(pages < 10, "paging ends");
+        }
+        assert_eq!(pages, 2, "65,537 bytes take two pages");
+        assert_eq!(joined, whole, "the pages add up to the file");
+    }
+
+    #[tokio::test]
+    async fn a_binary_offset_past_the_end_reads_nothing_and_stops() {
+        let (_fake, pooled) = pool(FakeScript::default());
+        let page = pooled
+            .get_attachment(&message_id(50), "2", 1_000_000)
+            .await
+            .expect("an offset past the end is not an error");
+        assert_eq!(page.attachment.bytes.as_deref(), Some(b"".as_slice()));
+        assert_eq!(page.next_offset, None);
     }
 
     #[tokio::test]

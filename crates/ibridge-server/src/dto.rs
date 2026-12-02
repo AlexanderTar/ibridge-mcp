@@ -108,7 +108,9 @@ pub struct GetAttachmentParams {
     pub id: String,
     /// Part identifier from `mail_get_message`.
     pub part: String,
-    /// Unicode scalar offset into a text part. Omitted means the start.
+    /// Where to start. For a text part, a Unicode scalar offset; for a binary
+    /// part, a byte offset. Omitted means the start. Pass the previous
+    /// `next_offset` to read the next page.
     #[serde(default)]
     pub offset: u64,
 }
@@ -221,9 +223,13 @@ pub(crate) enum UnsubscribeMethodOut {
 pub(crate) struct AttachmentOut {
     pub(crate) content_type: String,
     pub(crate) name: String,
+    /// The whole attachment's size in decoded bytes, not this page's.
     pub(crate) size: u64,
     pub(crate) text: Option<String>,
+    /// One page of a binary part: up to 65,536 decoded bytes, base64 encoded.
+    /// Join the decoded pages in order to rebuild the file.
     pub(crate) bytes_base64: Option<String>,
+    /// The `offset` of the next page, or null on the last page.
     pub(crate) next_offset: Option<u64>,
 }
 

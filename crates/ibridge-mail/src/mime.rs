@@ -9,7 +9,8 @@ use mail_parser::decoders::html::html_to_text;
 use mail_parser::{AddressList, Message, MessageParser, MessagePart, PartKind};
 
 const BODY_WINDOW: usize = 40_000;
-const BINARY_LIMIT: usize = 65_536;
+/// Bytes of a binary attachment in one page (64 KiB, 87,384 base64 characters).
+const BINARY_WINDOW: usize = 65_536;
 const MAX_ADDRESS: usize = 254;
 const MAX_SUBJECT: usize = 200;
 const MAX_BODY: usize = 1_000;
@@ -241,13 +242,13 @@ fn body_text<'m>(message: &'m Message<'m>) -> Cow<'m, str> {
     message.body_text(0).unwrap_or(Cow::Borrowed(""))
 }
 
-/// One attachment. Text parts use the same 40,000-scalar window as a body.
-/// A binary part over 64 KiB is refused.
+/// One attachment. Text parts use the same 40,000-scalar window as a body, and
+/// `offset` counts scalars. A binary part is read in pages of 64 KiB, and
+/// `offset` counts bytes; an offset past the end reads nothing.
 ///
 /// # Errors
 ///
-/// Returns [`CoreError::NotFound`] when the part is not an attachment, and
-/// [`CoreError::InvalidInput`] when a binary part is over 64 KiB.
+/// Returns [`CoreError::NotFound`] when the part is not an attachment.
 pub(crate) fn read_attachment(
     bytes: &[u8],
     part: &str,
@@ -270,18 +271,17 @@ pub(crate) fn read_attachment(
             next_offset,
         ));
     }
-    if found.decoded_len() > BINARY_LIMIT {
-        return Err(CoreError::InvalidInput(
-            "binary attachment is too large".to_owned(),
-        ));
-    }
+    let decoded = found.decoded();
+    let start = offset.min(decoded.len());
+    let end = start.saturating_add(BINARY_WINDOW).min(decoded.len());
+    let next_offset = (end < decoded.len()).then_some(end);
     Ok((
         Attachment {
             info,
             text: None,
-            bytes: Some(found.decoded().into_owned()),
+            bytes: Some(decoded[start..end].to_vec()),
         },
-        None,
+        next_offset,
     ))
 }
 

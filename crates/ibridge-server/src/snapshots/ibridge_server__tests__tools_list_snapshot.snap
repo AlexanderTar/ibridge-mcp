@@ -138,7 +138,7 @@ expression: tools
   {
     "name": "mail_get_attachment",
     "title": "Get attachment",
-    "description": "Fetches one attachment as text or as a small inline file. The file name and text are as the sender wrote them.",
+    "description": "Fetches one attachment as text, or a binary one as base64 in pages of up to 64 KiB. While next_offset is set, call again with offset set to it; decode each page's bytes_base64 and join them in order to rebuild the file. The file name and text are as the sender wrote them.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -148,7 +148,7 @@ expression: tools
         },
         "offset": {
           "default": 0,
-          "description": "Unicode scalar offset into a text part. Omitted means the start.",
+          "description": "Where to start. For a text part, a Unicode scalar offset; for a binary\npart, a byte offset. Omitted means the start. Pass the previous\n`next_offset` to read the next page.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -168,6 +168,7 @@ expression: tools
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
         "bytes_base64": {
+          "description": "One page of a binary part: up to 65,536 decoded bytes, base64 encoded.\nJoin the decoded pages in order to rebuild the file.",
           "type": [
             "string",
             "null"
@@ -180,6 +181,7 @@ expression: tools
           "type": "string"
         },
         "next_offset": {
+          "description": "The `offset` of the next page, or null on the last page.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -188,6 +190,7 @@ expression: tools
           ]
         },
         "size": {
+          "description": "The whole attachment's size in decoded bytes, not this page's.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

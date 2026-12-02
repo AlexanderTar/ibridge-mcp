@@ -229,25 +229,27 @@ mod tests {
             SmtpCheck::loopback(port, NAME, Vec::new())
         };
         let cases = [
-            (closed, "connect_refused"),
+            (closed, SmtpCheckFailure::ConnectRefused),
             (
                 check_for(&silent).deadline(Duration::from_millis(500)),
-                "timed_out",
+                SmtpCheckFailure::TimedOut,
             ),
-            (check_for(&no_starttls), "starttls_unsupported"),
-            (check_for(&reset), "tls"),
-            (check_for(&wrong_host), "tls"),
+            (
+                check_for(&no_starttls),
+                SmtpCheckFailure::StartTlsUnsupported,
+            ),
+            (check_for(&reset), SmtpCheckFailure::Tls),
+            (check_for(&wrong_host), SmtpCheckFailure::Tls),
         ];
         for (check, class) in cases {
-            let error = run_smtp_check(&check)
+            assert_eq!(
+                check.run().await,
+                Err(class),
+                "the probe classes the failure"
+            );
+            run_smtp_check(&check)
                 .await
                 .expect_err("a failed check exits non-zero");
-            assert!(
-                error
-                    .to_string()
-                    .contains(&format!("smtp-check failed: {class} (")),
-                "the failure names its class {class}: {error}"
-            );
         }
     }
 }

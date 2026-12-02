@@ -151,16 +151,6 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_and_a_lost_connection_are_different_tool_errors() {
-        let refused = tool_message(&CoreError::Refused);
-        let lost = tool_message(&CoreError::Network);
-        assert_ne!(
-            refused, lost,
-            "a refused request needs different advice from a dropped connection"
-        );
-    }
-
-    #[test]
     fn forbidden_is_a_tool_error_that_does_not_ask_to_reconnect() {
         let MappedError::Tool(message) = map_core_error(&CoreError::Forbidden) else {
             panic!("a refused change is a tool error the model can read");

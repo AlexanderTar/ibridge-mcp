@@ -575,7 +575,10 @@ mod tests {
             first.body == file_bytes(),
             "the bytes are the file's, exactly"
         );
-        assert_eq!(header_text(&first, "content-type"), "application/octet-stream");
+        assert_eq!(
+            header_text(&first, "content-type"),
+            "application/octet-stream"
+        );
         assert_eq!(
             header_text(&first, "content-length"),
             file_bytes().len().to_string()

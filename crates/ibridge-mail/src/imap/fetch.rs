@@ -38,6 +38,9 @@ impl<C: Connect> ImapPool<C> {
         id: &MessageId,
         offset: usize,
     ) -> Result<FetchedMessage, CoreError> {
+        // ponytail: every page refetches the whole message and decodes the whole part, so a
+        // 20 MB attachment costs about 1,300 full downloads. Fetch only the part
+        // (`BODY.PEEK[<part>]<offset.len>`) or cache the decoded part if large files matter.
         let body = load_body(self, id).await?;
         let parsed = mime::read_message(&body, offset).ok_or(CoreError::NotFound)?;
         Ok(FetchedMessage {
@@ -56,7 +59,7 @@ impl<C: Connect> ImapPool<C> {
     }
 
     /// Fetches one attachment. `offset` is a Unicode scalar index into a text part, or a
-    /// byte offset into a binary one, which comes back 64 KiB at a time.
+    /// byte offset into a binary one, which comes back 16 KiB at a time.
     ///
     /// # Errors
     ///
@@ -384,7 +387,11 @@ mod tests {
                 .await
                 .expect("a binary over 64 KiB is read in pages");
             let bytes = page.attachment.bytes.expect("a page of bytes");
-            assert!(bytes.len() <= 65_536, "a page is at most 64 KiB");
+            assert!(
+                bytes.len() <= 16_384,
+                "a page is at most 16 KiB so its base64 fits an MCP client's tool-result cap, got {}",
+                bytes.len()
+            );
             joined.extend_from_slice(&bytes);
             pages += 1;
             match page.next_offset {
@@ -396,7 +403,7 @@ mod tests {
             }
             assert!(pages < 10, "paging ends");
         }
-        assert_eq!(pages, 2, "65,537 bytes take two pages");
+        assert_eq!(pages, 5, "65,537 bytes take four full pages and a byte");
         assert_eq!(joined, whole, "the pages add up to the file");
     }
 

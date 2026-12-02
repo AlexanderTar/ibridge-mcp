@@ -9,8 +9,12 @@ use mail_parser::decoders::html::html_to_text;
 use mail_parser::{AddressList, Message, MessageParser, MessagePart, PartKind};
 
 const BODY_WINDOW: usize = 40_000;
-/// Bytes of a binary attachment in one page (64 KiB, 87,384 base64 characters).
-const BINARY_WINDOW: usize = 65_536;
+/// Bytes of a binary attachment in one page (16 KiB, 21,848 base64 characters).
+///
+/// The tool result carries the page twice (as text and as structured content), and
+/// Claude Code caps an MCP tool result at 25,000 tokens by default. 16 KiB of base64
+/// is a few thousand tokens, so a page stays under that cap in either copy.
+const BINARY_WINDOW: usize = 16_384;
 const MAX_ADDRESS: usize = 254;
 const MAX_SUBJECT: usize = 200;
 const MAX_BODY: usize = 1_000;
@@ -243,7 +247,7 @@ fn body_text<'m>(message: &'m Message<'m>) -> Cow<'m, str> {
 }
 
 /// One attachment. Text parts use the same 40,000-scalar window as a body, and
-/// `offset` counts scalars. A binary part is read in pages of 64 KiB, and
+/// `offset` counts scalars. A binary part is read in pages of 16 KiB, and
 /// `offset` counts bytes; an offset past the end reads nothing.
 ///
 /// # Errors

@@ -442,7 +442,7 @@ where
     /// and an MCP error when the part cannot be read.
     #[tool(
         title = "Get attachment",
-        description = "Fetches one attachment as text, or a binary one as base64 in pages of up to 64 KiB. While next_offset is set, call again with offset set to it; decode each page's bytes_base64 and join them in order to rebuild the file. The file name and text are as the sender wrote them.",
+        description = "Fetches one attachment as text, or a binary one as base64 in pages of up to 16 KiB. While next_offset is set, call again with offset set to it; decode each page's bytes_base64 and join them in order to rebuild the file. The file name and text are as the sender wrote them.",
         annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
         output_schema = rmcp::handler::server::tool::schema_for_output::<AttachmentOut>(),
     )]

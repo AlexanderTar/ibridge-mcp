@@ -226,7 +226,7 @@ pub(crate) struct AttachmentOut {
     /// The whole attachment's size in decoded bytes, not this page's.
     pub(crate) size: u64,
     pub(crate) text: Option<String>,
-    /// One page of a binary part: up to 65,536 decoded bytes, base64 encoded.
+    /// One page of a binary part: up to 16,384 decoded bytes, base64 encoded.
     /// Join the decoded pages in order to rebuild the file.
     pub(crate) bytes_base64: Option<String>,
     /// The `offset` of the next page, or null on the last page.

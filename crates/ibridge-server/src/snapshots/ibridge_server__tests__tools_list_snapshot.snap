@@ -138,7 +138,7 @@ expression: tools
   {
     "name": "mail_get_attachment",
     "title": "Get attachment",
-    "description": "Fetches one attachment as text, or a binary one as base64 in pages of up to 64 KiB. While next_offset is set, call again with offset set to it; decode each page's bytes_base64 and join them in order to rebuild the file. The file name and text are as the sender wrote them.",
+    "description": "Fetches one attachment as text, or a binary one as base64 in pages of up to 16 KiB. While next_offset is set, call again with offset set to it; decode each page's bytes_base64 and join them in order to rebuild the file. The file name and text are as the sender wrote them.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -168,7 +168,7 @@ expression: tools
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
         "bytes_base64": {
-          "description": "One page of a binary part: up to 65,536 decoded bytes, base64 encoded.\nJoin the decoded pages in order to rebuild the file.",
+          "description": "One page of a binary part: up to 16,384 decoded bytes, base64 encoded.\nJoin the decoded pages in order to rebuild the file.",
           "type": [
             "string",
             "null"

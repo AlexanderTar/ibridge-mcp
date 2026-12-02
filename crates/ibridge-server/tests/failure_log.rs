@@ -220,15 +220,15 @@ async fn an_internal_error_logs_the_provider_failure_kind() {
     let capture = Capture::default();
     let _guard =
         tracing::subscriber::set_default(tracing_subscriber::registry().with(capture.clone()));
-    let client = connect(CoreError::Network).await;
+    let client = connect(CoreError::Protocol("unexpected reply".to_owned())).await;
     call(&client, "mail_list_mailboxes", serde_json::json!({}))
         .await
-        .expect_err("a network failure on a read is an internal error");
+        .expect_err("an unexpected protocol failure on a read is an internal error");
 
     let logged = failures(&capture);
     assert_eq!(logged.len(), 1, "got {logged:?}");
     assert_eq!(logged[0].fields["tool"], "mail_list_mailboxes");
-    assert_eq!(logged[0].fields["kind"], "network");
+    assert_eq!(logged[0].fields["kind"], "protocol");
 }
 
 #[tokio::test]

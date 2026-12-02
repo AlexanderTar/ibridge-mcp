@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `mail_search` and `mail_move` through a real MCP client, over the real IMAP pool and the
-//! scripted IMAP fake: which mailbox a caller's name reaches, and what a name that matches
-//! nothing says. The fake answers a clean tagged `NO` to a name it does not have, like iCloud.
+//! Mail tools through a real MCP client, over the real IMAP pool and the scripted IMAP fake:
+//! which mailbox a caller's name reaches, what a name that matches nothing says, and what a
+//! refusal or a lost connection from iCloud looks like to the model. The fake answers a clean
+//! tagged `NO` to a name it does not have, like iCloud.
 
 use std::sync::Arc;
 
@@ -16,7 +17,7 @@ use ibridge_server::{
     AccountSnapshot, IbridgeServer, MailApi, MailBody, MailDest, MailHitPage, MailPart, SentMail,
     ServiceStatus, Unsubscribed,
 };
-use ibridge_testkit::imap_fake::{FakeImap, FakeScript};
+use ibridge_testkit::imap_fake::{FakeImap, FakeScript, REFUSAL_TEXT};
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
@@ -54,8 +55,12 @@ impl MailApi for Backend {
         })
     }
 
-    async fn get_message(&self, _id: &MessageId, _offset: usize) -> Result<MailBody, CoreError> {
-        Err(CoreError::Unsupported("not used"))
+    async fn get_message(&self, id: &MessageId, offset: usize) -> Result<MailBody, CoreError> {
+        let fetched = self.0.imap().get_message(id, offset).await?;
+        Ok(MailBody {
+            message: fetched.message,
+            next_offset: fetched.next_offset,
+        })
     }
 
     async fn get_attachment(
@@ -100,15 +105,19 @@ impl MailApi for Backend {
         }
     }
 
-    async fn set_flags(&self, _id: &MessageId, _flags: &FlagChange) -> Result<(), CoreError> {
-        Err(CoreError::Unsupported("not used"))
+    async fn set_flags(&self, id: &MessageId, flags: &FlagChange) -> Result<(), CoreError> {
+        self.0.set_flags(id, flags).await
     }
 }
 
 type Client = RunningService<RoleClient, ()>;
 
 async fn client() -> (FakeImap, Client) {
-    let fake = FakeImap::spawn(FakeScript::default());
+    client_of(FakeScript::default()).await
+}
+
+async fn client_of(script: FakeScript) -> (FakeImap, Client) {
+    let fake = FakeImap::spawn(script);
     let credentials = || {
         Credentials::new(
             AppleId::try_from("ada@icloud.com").expect("apple id"),
@@ -362,4 +371,92 @@ async fn an_exact_mailbox_path_costs_no_mailbox_listing() {
         "no LIST for an exact path, got {:?}",
         fake.commands()
     );
+}
+
+fn get_message() -> serde_json::Value {
+    serde_json::json!({ "id": inbox_message() })
+}
+
+fn set_seen() -> serde_json::Value {
+    serde_json::json!({ "id": inbox_message(), "seen": true })
+}
+
+/// Every reply that must be a readable tool error, and none of them may carry the server's
+/// own words.
+fn readable_tool_errors(replies: Vec<(String, Reply)>) {
+    let mut failures = Vec::new();
+    for (what, reply) in replies {
+        match reply.tool_error() {
+            None => failures.push(format!("{what}: expected a tool error, got {reply:?}")),
+            Some(text) if text.contains(REFUSAL_TEXT) => {
+                failures.push(format!("{what}: server text reached the model: {text:?}"));
+            }
+            Some(_) => {}
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A clean `NO` from iCloud on any step of a mail tool says that iCloud refused, and never
+/// repeats what the server wrote.
+#[tokio::test]
+async fn a_refusal_from_icloud_is_a_readable_tool_error_without_server_text() {
+    let cases: Vec<(&str, serde_json::Value, Vec<&'static str>, &str)> = vec![
+        (
+            "mail_search",
+            serde_json::json!({}),
+            vec!["SELECT"],
+            "SELECT",
+        ),
+        (
+            "mail_search",
+            serde_json::json!({}),
+            vec!["SEARCH"],
+            "SEARCH",
+        ),
+        ("mail_get_message", get_message(), vec!["FETCH"], "FETCH"),
+        ("mail_set_flags", set_seen(), vec!["STORE"], "STORE"),
+        (
+            "mail_move",
+            move_by_name("Archive"),
+            vec!["MOVE", "COPY"],
+            "MOVE and COPY",
+        ),
+    ];
+    let mut replies = Vec::new();
+    for (tool, arguments, refuse, what) in cases {
+        let (_fake, client) = client_of(FakeScript {
+            refuse,
+            ..FakeScript::default()
+        })
+        .await;
+        replies.push((
+            format!("{tool} refused at {what}"),
+            call(&client, tool, arguments).await,
+        ));
+    }
+    readable_tool_errors(replies);
+}
+
+/// A connection that drops in the middle of a read is a tool error that says to try again,
+/// not an internal error.
+#[tokio::test]
+async fn a_lost_connection_in_a_read_tool_is_a_readable_tool_error() {
+    let cases = [
+        ("mail_search", serde_json::json!({}), "SEARCH"),
+        ("mail_get_message", get_message(), "FETCH"),
+    ];
+    let mut replies = Vec::new();
+    for (tool, arguments, dropped_at) in cases {
+        let (_fake, client) = client_of(FakeScript {
+            drop_on: Some(dropped_at),
+            ..FakeScript::default()
+        })
+        .await;
+        replies.push((
+            format!("{tool} dropped at {dropped_at}"),
+            call(&client, tool, arguments).await,
+        ));
+    }
+    readable_tool_errors(replies);
 }

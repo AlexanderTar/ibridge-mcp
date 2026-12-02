@@ -477,10 +477,12 @@ async fn a_rate_limit_from_any_tool_is_a_tool_error_with_the_wait() {
 }
 
 #[tokio::test]
-async fn a_network_failure_in_a_read_tool_stays_an_internal_error() {
-    let error = failing_server(CoreError::Network)
+async fn a_network_failure_in_a_read_tool_is_a_readable_tool_error() {
+    let lost = failing_server(CoreError::Network)
         .mail_search(Parameters(SearchParams::default()))
-        .await
-        .expect_err("a read that cannot reach the server is an internal error");
-    assert_eq!(error.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+        .await;
+    assert!(
+        !tool_error_text(lost).is_empty(),
+        "a read that lost its connection tells the model so, and is no internal error"
+    );
 }

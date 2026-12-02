@@ -103,7 +103,16 @@ pub struct FakeScript {
     pub attachment_messages: bool,
     /// Size of the decoded PNG in UID 82. It needs `attachment_messages`.
     pub oversize_image: Option<usize>,
+    /// Commands, by name (`SELECT`, `SEARCH`, `FETCH`, `STORE`, `MOVE`, `COPY`), that answer a
+    /// clean tagged `NO` whose text is [`REFUSAL_TEXT`], the way iCloud refuses a request.
+    pub refuse: Vec<&'static str>,
+    /// The server closes the connection when this command (`SEARCH`, `FETCH`, ...) arrives,
+    /// without answering it.
+    pub drop_on: Option<&'static str>,
 }
+
+/// The text of a refusal from [`FakeScript::refuse`]. A client must never pass it on.
+pub const REFUSAL_TEXT: &str = "refusal text that stays on the server";
 
 #[derive(Debug)]
 struct Observed {
@@ -275,6 +284,9 @@ async fn serve(
                 if consumed == 0 {
                     break;
                 }
+                if script.drop_on == Some(command.name()) {
+                    break;
+                }
                 let raw = String::from_utf8_lossy(&buf[..consumed]).into_owned();
                 let reply = command_reply(
                     &command,
@@ -403,6 +415,8 @@ fn command_reply(
     };
     if fail_append {
         tagged(Status::no(Some(command.tag.clone()), None, "append failed").expect("no text"))
+    } else if script.refuse.contains(&command.name()) {
+        tagged(Status::no(Some(command.tag.clone()), None, REFUSAL_TEXT).expect("no text"))
     } else {
         let mut reply = appended_uid.map_or_else(
             || encode_reply(command, script, selected),

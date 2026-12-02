@@ -37,7 +37,8 @@ impl<C: Connect> ImapPool<C> {
     /// # Errors
     ///
     /// Returns [`CoreError::NotFound`] when the mailbox generation does not match,
-    /// and [`CoreError::Protocol`] when the copy or the expunge fails.
+    /// [`CoreError::MailboxNotFound`] when no mailbox fits the destination, and
+    /// [`CoreError::Refused`] when the copy or the expunge is refused.
     pub(crate) async fn move_uid(
         &self,
         id: &MessageId,
@@ -210,7 +211,7 @@ async fn move_on<C: Connect>(
     select_mailbox(session, id).await?;
     let uid = id.uid.get();
     match transfer(lease, uid, destination).await {
-        Err(refused @ CoreError::Protocol(_)) => {
+        Err(refused @ CoreError::Refused) => {
             // Neither `UID MOVE` nor `UID COPY` took the destination. When the account has
             // no mailbox of exactly that name, the caller meant another one.
             let resolved = resolve_listed(lease, destination.as_str()).await?;
@@ -235,7 +236,7 @@ async fn transfer<C: Connect>(
     if moved.is_ok() {
         return Ok(());
     }
-    if !matches!(moved, Err(CoreError::Protocol(_))) {
+    if !matches!(moved, Err(CoreError::Refused)) {
         return moved.map(|_| ());
     }
     lease.run(&format!("UID COPY {uid} {dest}"), |_| {}).await?;

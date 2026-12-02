@@ -23,6 +23,8 @@ pub enum MappedError {
 /// calendar are tool errors that say what to do next. Authentication tells the user to
 /// run `ibridge login`. A send that never left and a send that may have gone out are
 /// different tool errors, and a rate limit says how long to wait.
+/// A refusal from iCloud and a lost connection are tool errors that say so and carry no
+/// server text.
 /// Every other failure is an internal error whose message drops protocol text.
 #[must_use]
 pub fn map_core_error(error: &CoreError) -> MappedError {
@@ -45,6 +47,12 @@ pub fn map_core_error(error: &CoreError) -> MappedError {
         }
         CoreError::Forbidden => MappedError::Tool(Cow::Borrowed(
             "iCloud refused this change; the calendar or address book may be read-only, or the item may not be valid",
+        )),
+        CoreError::Refused => MappedError::Tool(Cow::Borrowed(
+            "iCloud refused the request. Check the arguments, such as the mailbox and the message id, and fetch the message again if it may have moved; if it keeps failing, tell the user",
+        )),
+        CoreError::Network => MappedError::Tool(Cow::Borrowed(
+            "iBridge lost the connection to iCloud before the call finished. Try again shortly; if the call changed something, check its state before repeating it",
         )),
         CoreError::Auth => {
             MappedError::Tool(Cow::Borrowed("authentication failed; run ibridge login"))
@@ -143,11 +151,13 @@ mod tests {
     }
 
     #[test]
-    fn network_failure_stays_a_generic_internal_error() {
-        let MappedError::Rpc(data) = map_core_error(&CoreError::Network) else {
-            panic!("a network failure outside a send is an internal error");
-        };
-        assert_eq!(data.code, ErrorCode::INTERNAL_ERROR);
+    fn a_refusal_and_a_lost_connection_are_different_tool_errors() {
+        let refused = tool_message(&CoreError::Refused);
+        let lost = tool_message(&CoreError::Network);
+        assert_ne!(
+            refused, lost,
+            "a refused request needs different advice from a dropped connection"
+        );
     }
 
     #[test]

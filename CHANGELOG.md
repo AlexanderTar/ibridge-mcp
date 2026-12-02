@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- On the hosted server, `mail_get_attachment` returns a one-time download link with the first page of a file over 1 MiB: `download_url` and `download_expires_in_seconds` in the structured content, and the link in the summary text. A GET on it sends the whole file in one request, so a client with a shell no longer needs about 1,300 calls for a 20 MB file. The link works once and for five minutes. Opening it needs no token: the server seals one extra copy of your password under a random link secret, bound to your account, the grant, the message, the part and the expiry, and stores only its hash and ciphertext (a new `download_links` table, schema version 5). It is deleted when it opens, expires, or its grant is revoked. A reused, expired, tampered or revoked link gets an empty 404. The route has the hosted limits (30 requests a minute per client address, four downloads at once, the 60-second response-header timeout), sends `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and a safe file name, and never logs the link. A local server offers no link. The URL is a bearer credential for that one file and lands in the client's transcript; see "Download links" in `docs/security-model.md` for the residual risk.
+
 ### Fixed
 
 - Mail no longer fails for an account after one search runs into a message the IMAP reader cannot parse. The connection that hit it was kept in the pool although its stream had ended, so every later mail call failed at once with an internal error until the server restarted. The pool now drops such a connection, and a network failure drops it too. It also checks an idle connection with a `NOOP` it reads to the end, because the library's own `noop()` passes on a dead stream. The search that ran into the bad message still skips it, counted in `warnings`.

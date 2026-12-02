@@ -378,7 +378,7 @@ fn imap_date(value: &str) -> Result<String, CoreError> {
         Some((date, time)) => (date, Some(time)),
         None => (value, None),
     };
-    if time.is_some_and(|time| !rfc3339_time(time)) {
+    if time.is_some() && chrono::DateTime::parse_from_rfc3339(value).is_err() {
         return Err(bad());
     }
     let mut parts = date.split('-');
@@ -413,49 +413,6 @@ fn imap_date(value: &str) -> Result<String, CoreError> {
         return Err(bad());
     }
     Ok(format!("{day_num}-{month_name}-{year}"))
-}
-
-/// Two ASCII digits at `at`, as a number.
-fn two_digits(bytes: &[u8], at: usize) -> Option<u32> {
-    let pair = bytes.get(at..at + 2)?;
-    pair.iter()
-        .all(u8::is_ascii_digit)
-        .then(|| u32::from(pair[0] - b'0') * 10 + u32::from(pair[1] - b'0'))
-}
-
-/// The part of an RFC 3339 timestamp after the date: `HH:MM:SS`, an optional fraction of a
-/// second, and `Z` or a `+HH:MM` / `-HH:MM` offset.
-fn rfc3339_time(time: &str) -> bool {
-    let bytes = time.as_bytes();
-    let clock = two_digits(bytes, 0).is_some_and(|hour| hour < 24)
-        && bytes.get(2) == Some(&b':')
-        && two_digits(bytes, 3).is_some_and(|minute| minute < 60)
-        && bytes.get(5) == Some(&b':')
-        && two_digits(bytes, 6).is_some_and(|second| second <= 60);
-    if !clock {
-        return false;
-    }
-    let mut rest = &bytes[8..];
-    if let [b'.', fraction @ ..] = rest {
-        let digits = fraction
-            .iter()
-            .take_while(|byte| byte.is_ascii_digit())
-            .count();
-        if digits == 0 {
-            return false;
-        }
-        rest = &fraction[digits..];
-    }
-    match rest {
-        [b'Z' | b'z'] => true,
-        [b'+' | b'-', offset @ ..] => {
-            offset.len() == 5
-                && offset[2] == b':'
-                && two_digits(offset, 0).is_some_and(|hours| hours < 24)
-                && two_digits(offset, 3).is_some_and(|minutes| minutes < 60)
-        }
-        _ => false,
-    }
 }
 
 fn flag_names<'a>(attributes: &'a [AttributeValue<'a>]) -> Vec<&'a str> {

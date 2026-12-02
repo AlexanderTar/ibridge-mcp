@@ -1086,8 +1086,8 @@ mod tests {
         };
         let mail = draft();
         let send = tokio::time::timeout(limit + Duration::from_secs(2), session.send(&mail));
-        let (sent, ()) = tokio::join!(send, freeze);
-        let outcome = sent
+        let (result, ()) = tokio::join!(send, freeze);
+        let outcome = result
             .expect("send gave up on the stalled Sent copy within the limit")
             .expect(
                 "SMTP already delivered the message, so a stalled Sent copy is not a failed send",

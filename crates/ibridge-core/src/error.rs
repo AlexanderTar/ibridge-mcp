@@ -71,6 +71,20 @@ pub enum CoreError {
         /// When the caller may retry. `None` when the server did not say.
         retry_after: Option<Duration>,
     },
+    /// A send failed before the message was handed to the server (connect, greeting,
+    /// STARTTLS, EHLO, `AUTH`, `MAIL FROM`, `RCPT TO` or the `DATA` command), or the server
+    /// refused it. Nothing was sent, so a retry cannot send it twice.
+    #[error("message not sent")]
+    SendNotSent,
+    /// The mail server cannot take this message as written: it lacks an extension the
+    /// message needs (`SMTPUTF8` for a non-ASCII address, `8BITMIME` for 8-bit text). Nothing
+    /// was sent, and sending the same message again fails the same way.
+    #[error("message not accepted by the server")]
+    SendUnsupported,
+    /// The connection dropped after the message body went out and before the server
+    /// answered. The message may have been delivered, so a retry could send it twice.
+    #[error("send unconfirmed")]
+    SendUnconfirmed,
     /// The service cannot do this operation.
     #[error("unsupported: {0}")]
     Unsupported(&'static str),
@@ -88,6 +102,30 @@ pub enum CoreError {
 }
 
 impl CoreError {
+    /// A short, fixed name for the kind of failure, for logs and metrics.
+    ///
+    /// It never carries the message, the protocol detail or a retry time, so it is safe
+    /// to log.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Auth => "auth",
+            Self::Network => "network",
+            Self::Protocol(_) => "protocol",
+            Self::NotFound => "not_found",
+            Self::Conflict => "conflict",
+            Self::Forbidden => "forbidden",
+            Self::RateLimited { .. } => "rate_limited",
+            Self::SendNotSent => "send_not_sent",
+            Self::SendUnsupported => "send_unsupported",
+            Self::SendUnconfirmed => "send_unconfirmed",
+            Self::Unsupported(_) => "unsupported",
+            Self::HostNotAllowed => "host_not_allowed",
+            Self::NotACalendar => "not_a_calendar",
+            Self::InvalidInput(_) => "invalid_input",
+        }
+    }
+
     /// Protocol detail, when this is [`CoreError::Protocol`].
     ///
     /// This is not included in [`Display`].

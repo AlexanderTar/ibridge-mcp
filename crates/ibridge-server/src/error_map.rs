@@ -21,7 +21,8 @@ pub enum MappedError {
 ///
 /// Bad input is `invalid_params`. Not found, conflict and a reminders list passed as a
 /// calendar are tool errors that say what to do next. Authentication tells the user to
-/// run `ibridge login`.
+/// run `ibridge login`. A send that never left and a send that may have gone out are
+/// different tool errors, and a rate limit says how long to wait.
 /// Every other failure is an internal error whose message drops protocol text.
 #[must_use]
 pub fn map_core_error(error: &CoreError) -> MappedError {
@@ -44,6 +45,24 @@ pub fn map_core_error(error: &CoreError) -> MappedError {
         CoreError::Auth => {
             MappedError::Tool(Cow::Borrowed("authentication failed; run ibridge login"))
         }
+        CoreError::SendNotSent => MappedError::Tool(Cow::Borrowed(
+            "the message was not sent: iBridge could not hand it to iCloud's mail server. Nothing was delivered, so trying again cannot send it twice; if it keeps failing, tell the user",
+        )),
+        CoreError::SendUnsupported => MappedError::Tool(Cow::Borrowed(
+            "the message was not sent: iCloud's mail server cannot take it as written (it needs support for non-ASCII addresses or text that this server lacks). Nothing was delivered. Sending it again fails the same way; tell the user instead of retrying",
+        )),
+        CoreError::SendUnconfirmed => MappedError::Tool(Cow::Borrowed(
+            "the connection dropped after the message was handed to iCloud, so delivery is unconfirmed. Do not send it again until you know it did not arrive: a copy is saved to Sent Messages only after a confirmed send, so a missing copy there proves nothing; ask the user or the recipient",
+        )),
+        CoreError::RateLimited { retry_after } => {
+            MappedError::Tool(Cow::Owned(match retry_after {
+                Some(wait) => format!(
+                    "rate limited; try again in about {} minute(s)",
+                    wait.as_secs().div_ceil(60).max(1)
+                ),
+                None => "rate limited; try again later".to_owned(),
+            }))
+        }
         // Protocol text, and every other provider failure, stay off the wire.
         _ => MappedError::Rpc(ErrorData::internal_error("internal error", None)),
     }
@@ -51,10 +70,66 @@ pub fn map_core_error(error: &CoreError) -> MappedError {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use ibridge_core::CoreError;
     use rmcp::model::ErrorCode;
 
     use super::{MappedError, map_core_error};
+
+    fn tool_message(error: &CoreError) -> String {
+        match map_core_error(error) {
+            MappedError::Tool(message) => message.into_owned(),
+            MappedError::Rpc(data) => panic!("{error:?} must be a tool error, got {data:?}"),
+        }
+    }
+
+    #[test]
+    fn send_failures_are_tool_errors_that_differ() {
+        let not_sent = tool_message(&CoreError::SendNotSent);
+        let unconfirmed = tool_message(&CoreError::SendUnconfirmed);
+        assert_ne!(
+            not_sent, unconfirmed,
+            "a message that was not sent and one that may have been sent need different advice"
+        );
+        let unsupported = tool_message(&CoreError::SendUnsupported);
+        assert_ne!(
+            unsupported, not_sent,
+            "a message the server cannot take must not read like one worth retrying"
+        );
+        assert_ne!(unsupported, unconfirmed);
+    }
+
+    #[test]
+    fn rate_limited_is_a_tool_error_with_the_wait_in_minutes() {
+        let message = tool_message(&CoreError::RateLimited {
+            retry_after: Some(Duration::from_mins(37)),
+        });
+        assert!(
+            message.contains("37"),
+            "the wait appears in minutes, got {message}"
+        );
+        let rounded_up = tool_message(&CoreError::RateLimited {
+            retry_after: Some(Duration::from_secs(61)),
+        });
+        assert!(
+            rounded_up.contains('2'),
+            "a wait of 61 seconds rounds up to 2 minutes, got {rounded_up}"
+        );
+        let unknown = tool_message(&CoreError::RateLimited { retry_after: None });
+        assert!(
+            !unknown.chars().any(|ch| ch.is_ascii_digit()),
+            "an unknown wait names no number, got {unknown}"
+        );
+    }
+
+    #[test]
+    fn network_failure_stays_a_generic_internal_error() {
+        let MappedError::Rpc(data) = map_core_error(&CoreError::Network) else {
+            panic!("a network failure outside a send is an internal error");
+        };
+        assert_eq!(data.code, ErrorCode::INTERNAL_ERROR);
+    }
 
     #[test]
     fn forbidden_is_a_tool_error_that_does_not_ask_to_reconnect() {

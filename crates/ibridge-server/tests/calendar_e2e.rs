@@ -894,7 +894,8 @@ async fn guests_given_to_create_and_update_reach_the_provider() {
 }
 
 #[tokio::test]
-async fn a_refused_guest_list_is_invalid_params_and_a_capped_write_maps_as_a_send_cap_does() {
+async fn a_refused_guest_list_is_invalid_params_and_a_capped_write_is_a_tool_error_like_a_send_cap()
+{
     let client = connect(
         IbridgeServer::read_write(account(), Arc::new(NoMail))
             .with_calendar(Arc::new(Fake::seeded())),
@@ -924,13 +925,19 @@ async fn a_refused_guest_list_is_invalid_params_and_a_capped_write_maps_as_a_sen
     let capped = client
         .call_tool(create(CAPPED_GUEST))
         .await
-        .expect_err("a write past the hourly cap is refused");
-    let ibridge_server::MappedError::Rpc(send_cap) =
+        .expect("a write past the hourly cap is a tool error, not a protocol error");
+    assert_eq!(capped.is_error, Some(true), "the cap is a tool error");
+    let ibridge_server::MappedError::Tool(send_cap) =
         ibridge_server::map_core_error(&CoreError::RateLimited { retry_after: None })
     else {
-        panic!("the send cap is an RPC error");
+        panic!("the send cap is a tool error");
     };
-    assert_eq!(code_of(capped), send_cap.code);
+    let text: String = capped
+        .content
+        .iter()
+        .filter_map(|block| block.as_text().map(|text| text.text.clone()))
+        .collect();
+    assert_eq!(text, send_cap, "a capped write reads like a send cap");
 }
 
 #[tokio::test]

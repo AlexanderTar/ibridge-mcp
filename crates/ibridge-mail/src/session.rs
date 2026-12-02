@@ -152,7 +152,8 @@ impl<C: Connect> MailSession<C> {
     /// than the cap or the parent message has no `Message-ID`,
     /// [`CoreError::RateLimited`] when this account has already sent its hourly
     /// cap, [`CoreError::NotFound`] when `reply_to` cannot be read, and
-    /// [`CoreError`] when SMTP fails. A failed SMTP attempt does not use a slot.
+    /// [`CoreError`] when SMTP fails. A send that failed before the server took the message does
+    /// not use a slot; one that ended [`CoreError::SendUnconfirmed`] does.
     pub async fn send(&self, draft: &Draft) -> Result<SendOutcome, CoreError> {
         let mail = self.outgoing(draft).await?;
         let reservation = self.sends.admit(draft.to.len())?;
@@ -161,7 +162,13 @@ impl<C: Connect> MailSession<C> {
                 reservation.commit();
                 bytes
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                // A message that may have been delivered counts. A refusal does not.
+                if matches!(error, CoreError::SendUnconfirmed) {
+                    reservation.commit();
+                }
+                return Err(error);
+            }
         };
         match self.imap.append(MailboxRole::Sent, None, &bytes).await {
             Ok(id) => Ok(SendOutcome { id: Some(id) }),
@@ -322,7 +329,7 @@ mod tests {
     use super::{MailSession, UnsubscribeOutcome};
     use crate::imap::ImapPool;
     use crate::smtp::SmtpClient;
-    use crate::smtp::tests::SmtpCapture;
+    use crate::smtp::tests::{Fault, SmtpCapture};
 
     fn credentials() -> Credentials {
         let apple_id = AppleId::try_from("ada@icloud.com").expect("apple id");
@@ -504,6 +511,76 @@ mod tests {
             .await
             .expect_err("the cap applies to unsubscribe emails");
         assert!(matches!(err, CoreError::RateLimited { .. }), "got {err:?}");
+    }
+
+    /// A session with a cap of one send an hour, over a server that misbehaves as `fault`.
+    async fn capped_session(fault: Fault) -> (SmtpCapture, MailSession<FakeImap>) {
+        let capture = SmtpCapture::start_faulty(fault).await;
+        let fake = FakeImap::spawn(FakeScript {
+            unsubscribe_messages: true,
+            ..FakeScript::default()
+        });
+        let imap = ImapPool::new(credentials(), fake);
+        let smtp = SmtpClient::plain(credentials(), capture.host(), capture.port())
+            .expect("loopback host is allowed");
+        let session = MailSession::with_limits(
+            imap,
+            smtp,
+            crate::limits::SendLimits {
+                max_recipients: 50,
+                max_per_hour: 1,
+                max_one_click_per_hour: 20,
+            },
+        );
+        (capture, session)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unconfirmed_send_uses_a_slot_of_the_hourly_cap() {
+        let (_capture, session) = capped_session(Fault::DropAfterData).await;
+        let first = session
+            .send(&draft())
+            .await
+            .expect_err("the server went silent");
+        assert!(matches!(first, CoreError::SendUnconfirmed), "got {first:?}");
+        let second = session.send(&draft()).await.expect_err("the cap is spent");
+        assert!(
+            matches!(second, CoreError::RateLimited { .. }),
+            "a message that may have been delivered counts, got {second:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_not_sent_failure_leaves_the_hourly_cap_untouched() {
+        let (_capture, session) = capped_session(Fault::RejectData).await;
+        for _ in 0..2 {
+            let error = session
+                .send(&draft())
+                .await
+                .expect_err("the server refuses");
+            assert!(
+                matches!(error, CoreError::SendNotSent),
+                "a refusal does not use a slot, got {error:?}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unconfirmed_unsubscribe_email_uses_a_slot_of_the_hourly_cap() {
+        let (_capture, session) = capped_session(Fault::DropAfterData).await;
+        let first = session
+            .unsubscribe(&message(78), None)
+            .await
+            .expect_err("the server went silent");
+        assert!(matches!(first, CoreError::SendUnconfirmed), "got {first:?}");
+        let second = session
+            .unsubscribe(&message(78), None)
+            .await
+            .expect_err("the cap is spent");
+        assert!(
+            matches!(second, CoreError::RateLimited { .. }),
+            "got {second:?}"
+        );
     }
 
     /// A session whose one-click client talks to `fake` as if it were `example.com`.

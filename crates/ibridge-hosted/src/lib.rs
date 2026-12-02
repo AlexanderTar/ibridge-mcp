@@ -46,6 +46,7 @@ pub use config::{
     ALLOWED_APPLE_IDS, BEHIND_PROXY, CONTACT, HostedConfig, HostedOptions, SIGNUP_CAP, SIGNUPS,
     StartError,
 };
+pub use ibridge_mail::{SmtpCheck, SmtpCheckFailure};
 pub use icloud::{IcloudBackend, SessionMail};
 pub use limits::Guards;
 pub use middleware::CallAuth;

@@ -30,6 +30,7 @@ use crate::dto::{
     UnsubscribeOut, UnsubscribeParams, UnsubscribeStatus, UnsubscribedOut,
 };
 use crate::error_map::{MappedError, map_core_error};
+use crate::failure_log::{logged, tool_label};
 use crate::mail_api::{MailApi, MailDest, Unsubscribed};
 use crate::sanitize::strip_hidden;
 use crate::save::{safe_name, save_unique};
@@ -929,6 +930,7 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 pub(crate) fn mapped(error: &CoreError) -> Result<CallToolResult, ErrorData> {
+    crate::failure_log::note_kind(error.kind());
     match map_core_error(error) {
         MappedError::Rpc(data) => Err(data),
         MappedError::Tool(message) => Ok(CallToolResult::error(vec![ContentBlock::text(
@@ -1148,4 +1150,16 @@ where
     C: CalendarProvider + RemindersProvider + Send + Sync + 'static,
     K: ContactsProvider + Send + Sync + 'static,
 {
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        let tool = tool_label(&request.name).to_owned();
+        logged(&tool, async {
+            let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+            self.router.call(call).await
+        })
+        .await
+    }
 }

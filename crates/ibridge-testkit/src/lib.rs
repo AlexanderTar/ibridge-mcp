@@ -9,6 +9,7 @@ pub mod http;
 pub mod imap_fake;
 mod imap_parts;
 pub use imap_parts::pattern_bytes;
+pub mod smtp_fake;
 pub mod tls_fake;
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ The hosted server lets Claude.ai and other remote MCP clients reach your iCloud 
 
 ## The image
 
-iBridge publishes no prebuilt image: you build it from source. The image is `gcr.io/distroless/cc-debian12:debug-nonroot` (pinned by digest in the `Dockerfile`) plus one binary, so it has a busybox shell for `docker exec` and `railway ssh`. It runs as the `nonroot` user (uid 65532; the Railway setup below overrides this and runs as root) and keeps its database in `/data`. Build it from a checkout:
+iBridge publishes no prebuilt image: you build it from source. The image is `gcr.io/distroless/cc-debian12:debug-nonroot` (pinned by digest in the `Dockerfile`) plus one binary, so it has a busybox shell for `docker exec`. It runs as the `nonroot` user (uid 65532; a platform that mounts volumes as root, such as Railway, needs the root override in its section below) and keeps its database in `/data`. Build it from a checkout:
 
 ```sh
 docker build -t ibridge:src .
@@ -93,6 +93,30 @@ curl -fsS http://localhost:8080/readyz    # prints ready: the database answers a
 
 Point a platform health check at `/readyz` and an uptime monitor at `/healthz`. Neither needs a token.
 
+## Outbound SMTP
+
+Sending mail needs the host to reach `smtp.mail.me.com` on port 587. Reading mail, calendars and contacts does not, so a host that blocks outbound SMTP looks healthy: sign-in works, `account_status` answers and every send fails. This happened to the public instance while it ran on Railway's Hobby plan (it moved to Render on 2026-11-29), which blocks outbound TCP to ports 25, 465 and 587. The connection never reached Apple, and the failure stayed hidden until a user reported it. Some other platforms and plans block these ports too.
+
+Check from the host, with no account and no login:
+
+```sh
+nc -v -w 10 smtp.mail.me.com 587          # should print "succeeded" and a 220 greeting
+ibridge admin smtp-check                  # should print "ok: smtp.mail.me.com:587 answered ..."
+```
+
+`ibridge admin smtp-check` connects, upgrades with STARTTLS (the certificate is verified), says `EHLO` and quits. It sends no `AUTH`, needs no database and creates no `--data-dir`. It exits non-zero and names the step that failed:
+
+| Class | Meaning |
+| --- | --- |
+| `connect_refused` | The port is closed or refused. |
+| `timed_out` | No answer in 20 seconds. A host that silently drops outbound SMTP looks like this. |
+| `connect_failed` | No route, or the name did not resolve. |
+| `greeting` | The server accepted the connection but gave no usable greeting. |
+| `starttls_unsupported`, `starttls` | The server did not offer, or refused, STARTTLS. |
+| `tls` | The handshake failed: the certificate was not trusted or was for another host. |
+
+On Render, run it as a one-off job (see [deploy-render.md](deploy-render.md#5-deploy-and-check)), since Render's SSH does not work with this image. Make this check part of every deploy: a deploy check that only signs in and reads mail never touches SMTP. When it fails, move to a host that allows outbound 587 or a plan that does. When a send fails in a client, the tool error says whether the message was not sent (a retry cannot send it twice), could not be taken by the server as written (do not retry), or unconfirmed (check before sending again; it still counts against the hourly send cap), and the server logs one `tool call failed` line with the tool and the failure kind, for example `send_not_sent`.
+
 ## Suspend or delete an account
 
 Run the admin commands on the host, against the same data directory:
@@ -163,7 +187,7 @@ PORT=8080
 RAILWAY_RUN_UID=0
 ```
 
-Set the start command to `ibridge serve --hosted --http 0.0.0.0:8080 --public-url https://<your domain> --data-dir /data`, the health check path to `/readyz`, and generate a domain. Railway's start command replaces the image's entrypoint (the public instance's first deploy showed this), so the command names the program: it starts with `ibridge`, unlike Fly's `[processes]` line above. `RAILWAY_RUN_UID=0` is there because Railway mounts volumes as root. [deploy-render.md](deploy-render.md) is the runbook for the public instance (it runs on Render, not Railway), including the identity and billing variables and the Stripe setup.
+Set the start command to `ibridge serve --hosted --http 0.0.0.0:8080 --public-url https://<your domain> --data-dir /data`, the health check path to `/readyz`, and generate a domain. Railway's start command replaces the image's entrypoint (the public instance's first deploy showed this), so the command names the program: it starts with `ibridge`, unlike Fly's `[processes]` line above. `RAILWAY_RUN_UID=0` is there because Railway mounts volumes as root. [deploy-render.md](deploy-render.md) is the runbook for the public instance (the public instance runs on Render), including the identity and billing variables and the Stripe setup.
 
 ## Behind a proxy
 

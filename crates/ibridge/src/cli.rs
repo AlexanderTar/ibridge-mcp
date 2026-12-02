@@ -28,7 +28,7 @@ enum Command {
         #[command(subcommand)]
         action: DaemonAction,
     },
-    /// Operator commands for the hosted service, run on its host (for example with `railway ssh`).
+    /// Operator commands for the hosted service, run on its host (for example with `docker exec`, or a one-off job on Render).
     #[cfg(feature = "hosted")]
     Admin {
         /// Where the hosted database lives.
@@ -69,7 +69,7 @@ enum Command {
         #[cfg(feature = "hosted")]
         #[arg(long, requires = "hosted")]
         multi_tenant: bool,
-        /// Trust `X-Forwarded-For` from the platform's proxy (Railway, Fly). Also `IBRIDGE_BEHIND_PROXY=true`.
+        /// Trust `X-Forwarded-For` from the platform's proxy (Render, Fly, Railway). Also `IBRIDGE_BEHIND_PROXY=true`.
         #[cfg(feature = "hosted")]
         #[arg(long, requires = "hosted")]
         behind_proxy: bool,
@@ -99,6 +99,12 @@ pub(crate) enum AdminCommand {
         /// The user's Apple email or Firebase uid.
         user: String,
     },
+    /// Checks that this host can reach iCloud SMTP (smtp.mail.me.com:587), with no login.
+    ///
+    /// Connects, upgrades to TLS with the certificate checked, says EHLO and quits. It needs
+    /// no database and no credentials. Run it from the host after every deploy: some hosts
+    /// block outbound SMTP, and then sending mail fails while everything else works.
+    SmtpCheck,
 }
 
 #[cfg(feature = "http")]
@@ -232,6 +238,15 @@ mod tests {
             Cli::try_parse_from(["ibridge", "admin", "suspend"]).is_err(),
             "an address is required"
         );
+    }
+
+    #[test]
+    fn admin_smtp_check_takes_no_address_and_needs_no_data_dir() {
+        let cli = Cli::try_parse_from(["ibridge", "admin", "smtp-check"]).expect("parses");
+        let Command::Admin { action, .. } = cli.command else {
+            panic!("not the admin command");
+        };
+        assert!(matches!(action, AdminCommand::SmtpCheck));
     }
 
     #[test]

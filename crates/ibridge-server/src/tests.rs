@@ -3,7 +3,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ibridge_core::{AppleId, CoreError, Draft, FlagChange, MailSearch, Mailbox, MessageId};
+use ibridge_core::{
+    AppleId, CoreError, Draft, FlagChange, MailSearch, Mailbox, MailboxPath, MessageId, Uid,
+    UidValidity, UnsubscribeMethod, encode,
+};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::Tool;
 
@@ -11,7 +14,7 @@ use crate::account::{AccountSnapshot, ServiceStatus};
 use crate::calendar_tools::NoCalendar;
 use crate::dto::{SearchParams, SendParams, UnsubscribeParams};
 use crate::handler::IbridgeServer;
-use crate::mail_api::{MailApi, MailBody, MailDest, MailHitPage, MailPart, SentMail};
+use crate::mail_api::{MailApi, MailBody, MailDest, MailHitPage, MailPart, SentMail, Unsubscribed};
 
 const READS: &[&str] = &[
     "account_status",
@@ -60,6 +63,12 @@ fn unsupported<T>() -> Result<T, CoreError> {
 
 macro_rules! idle_mail {
     () => {
+        idle_mail!(@rest);
+        async fn send(&self, _draft: &Draft) -> Result<SentMail, CoreError> {
+            unsupported()
+        }
+    };
+    (@rest) => {
         async fn list_mailboxes(&self) -> Result<Vec<Mailbox>, CoreError> {
             unsupported()
         }
@@ -80,9 +89,6 @@ macro_rules! idle_mail {
             unsupported()
         }
         async fn create_draft(&self, _draft: &Draft) -> Result<MessageId, CoreError> {
-            unsupported()
-        }
-        async fn send(&self, _draft: &Draft) -> Result<SentMail, CoreError> {
             unsupported()
         }
         async fn move_message(
@@ -358,4 +364,123 @@ async fn per_account_semaphore_caps_4() {
         task.await.expect("search task").expect("search result");
     }
     assert_eq!(peak, 4, "a fifth call ran beside the first four");
+}
+
+/// A backend whose send, unsubscribe and search fail with one error.
+struct Failing(CoreError);
+
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the failing backend returns without waiting"
+)]
+impl MailApi for Failing {
+    idle_mail!(@rest);
+
+    async fn search(&self, _query: &MailSearch) -> Result<MailHitPage, CoreError> {
+        Err(self.0.clone())
+    }
+
+    async fn send(&self, _draft: &Draft) -> Result<SentMail, CoreError> {
+        Err(self.0.clone())
+    }
+
+    async fn unsubscribe(
+        &self,
+        _id: &MessageId,
+        _method: Option<UnsubscribeMethod>,
+    ) -> Result<Unsubscribed, CoreError> {
+        Err(self.0.clone())
+    }
+}
+
+fn failing_server(error: CoreError) -> IbridgeServer<Failing> {
+    IbridgeServer::read_write(account(), Arc::new(Failing(error)))
+}
+
+fn send_params() -> SendParams {
+    SendParams {
+        to: vec!["bob@example.com".to_owned()],
+        subject: "Picnic".to_owned(),
+        body: "Bring napkins.".to_owned(),
+        ..SendParams::default()
+    }
+}
+
+fn unsubscribe_params() -> UnsubscribeParams {
+    let id = MessageId {
+        mailbox: MailboxPath::try_from("INBOX").expect("mailbox"),
+        validity: UidValidity::try_from(7).expect("validity"),
+        uid: Uid::try_from(9).expect("uid"),
+    };
+    UnsubscribeParams {
+        id: encode(&id),
+        ..UnsubscribeParams::default()
+    }
+}
+
+fn tool_error_text(result: Result<rmcp::model::CallToolResult, rmcp::model::ErrorData>) -> String {
+    let result = result.expect("a tool error, not a protocol error");
+    assert_eq!(result.is_error, Some(true), "the result is a tool error");
+    result
+        .content
+        .iter()
+        .filter_map(|block| block.as_text().map(|text| text.text.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_failed_send_reaches_the_model_as_a_readable_tool_error() {
+    let not_sent = failing_server(CoreError::SendNotSent)
+        .mail_send(Parameters(send_params()))
+        .await;
+    let not_sent = tool_error_text(not_sent);
+    let unconfirmed = failing_server(CoreError::SendUnconfirmed)
+        .mail_send(Parameters(send_params()))
+        .await;
+    let unconfirmed = tool_error_text(unconfirmed);
+    assert_ne!(not_sent, unconfirmed, "the two failures read differently");
+}
+
+#[tokio::test]
+async fn a_failed_unsubscribe_email_reaches_the_model_as_a_readable_tool_error() {
+    let not_sent = failing_server(CoreError::SendNotSent)
+        .mail_unsubscribe(Parameters(unsubscribe_params()))
+        .await;
+    let not_sent = tool_error_text(not_sent);
+    let unconfirmed = failing_server(CoreError::SendUnconfirmed)
+        .mail_unsubscribe(Parameters(unsubscribe_params()))
+        .await;
+    let unconfirmed = tool_error_text(unconfirmed);
+    assert_ne!(not_sent, unconfirmed);
+}
+
+#[tokio::test]
+async fn a_rate_limit_from_any_tool_is_a_tool_error_with_the_wait() {
+    let limited = CoreError::RateLimited {
+        retry_after: Some(std::time::Duration::from_mins(42)),
+    };
+    let from_send = failing_server(limited.clone())
+        .mail_send(Parameters(send_params()))
+        .await;
+    assert!(tool_error_text(from_send).contains("42"), "send");
+    let from_unsubscribe = failing_server(limited.clone())
+        .mail_unsubscribe(Parameters(unsubscribe_params()))
+        .await;
+    assert!(
+        tool_error_text(from_unsubscribe).contains("42"),
+        "unsubscribe"
+    );
+    let from_search = failing_server(limited)
+        .mail_search(Parameters(SearchParams::default()))
+        .await;
+    assert!(tool_error_text(from_search).contains("42"), "search");
+}
+
+#[tokio::test]
+async fn a_network_failure_in_a_read_tool_stays_an_internal_error() {
+    let error = failing_server(CoreError::Network)
+        .mail_search(Parameters(SearchParams::default()))
+        .await
+        .expect_err("a read that cannot reach the server is an internal error");
+    assert_eq!(error.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
 }

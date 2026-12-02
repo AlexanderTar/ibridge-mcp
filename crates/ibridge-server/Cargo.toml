@@ -22,6 +22,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 trait-variant.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 ibridge-auth.workspace = true
@@ -30,6 +31,7 @@ ibridge-testkit.workspace = true
 insta.workspace = true
 rmcp = { workspace = true, features = ["client"] }
 tempfile.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

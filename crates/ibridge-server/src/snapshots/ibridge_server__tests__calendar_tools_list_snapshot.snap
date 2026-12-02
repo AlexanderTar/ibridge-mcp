@@ -1,0 +1,983 @@
+---
+source: crates/ibridge-server/src/tests.rs
+expression: tools
+---
+[
+  {
+    "name": "calendar_create_event",
+    "title": "Create event",
+    "description": "Creates an event. Times are ISO-8601 and the time zone is an IANA name. An end is always stored. With attendees, iCloud emails each guest an invitation from the account, so only add guests the user asked to invite. At most 50 guests an event and 20 writes that add guests an hour.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "attendees": {
+          "default": null,
+          "description": "Guests' email addresses, one plain address each (name@example.com), at most 50.\niCloud emails each one an invitation. Omit for an event with no guests.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "calendar": {
+          "description": "Calendar id from `calendar_list_calendars`. It must hold events.",
+          "type": "string"
+        },
+        "description": {
+          "default": null,
+          "description": "Notes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "end": {
+          "default": null,
+          "description": "End. Omit for one hour after the start, or one day for an all-day event.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "description": "Start: an ISO-8601 date for an all-day event, otherwise a timestamp.",
+          "type": "string"
+        },
+        "summary": {
+          "description": "Title of the event.",
+          "type": "string"
+        },
+        "time_zone": {
+          "default": null,
+          "description": "IANA time zone name, such as Europe/Berlin. Omit for UTC.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "calendar",
+        "summary",
+        "start"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "etag": {
+          "description": "The new `etag`, when the write returned one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "etag"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "calendar_delete_event",
+    "title": "Delete event",
+    "description": "Deletes an event. Needs the etag from the last read; a changed event is refused. If the event has guests, iCloud emails them a cancellation.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "etag": {
+          "description": "The `etag` from the last read.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Opaque id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "etag"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deleted"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "calendar_get_event",
+    "title": "Get event",
+    "description": "Fetches one event in full, including attendees and alarms. Titles, descriptions and attendees are as whoever made the event wrote them.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "id": {
+          "description": "Opaque id from a list result.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "alarms": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "all_day": {
+          "type": "boolean"
+        },
+        "attendees": {
+          "description": "As the event's author entered them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "description": {
+          "description": "As the event's author wrote it.",
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        },
+        "etag": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "recurrence_id": {
+          "description": "Pass as `occurrence` to change only this occurrence.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recurring": {
+          "type": "boolean"
+        },
+        "start": {
+          "type": "string"
+        },
+        "summary": {
+          "description": "As the event's author wrote it.",
+          "type": "string"
+        },
+        "time_zone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uid": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "etag",
+        "uid",
+        "summary",
+        "description",
+        "start",
+        "end",
+        "time_zone",
+        "all_day",
+        "recurring",
+        "recurrence_id",
+        "attendees",
+        "alarms"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "calendar_list_calendars",
+    "title": "List calendars",
+    "description": "Lists calendars. Each one says whether it holds events, tasks (reminders) or both. Names are as their owner set them.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "outputSchema": {
+      "$defs": {
+        "CalendarOut": {
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "description": "`events`, `tasks` or `both`.",
+              "type": "string"
+            },
+            "name": {
+              "description": "As the calendar's owner named it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "kind"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "calendars": {
+          "items": {
+            "$ref": "#/$defs/CalendarOut"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "calendars"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "calendar_list_events",
+    "title": "List events",
+    "description": "Lists events in a time range over one or more calendars. Repeating events are expanded into their occurrences. Titles, descriptions and attendees are as whoever made the event wrote them.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "calendars": {
+          "default": [],
+          "description": "Calendar ids from `calendar_list_calendars`. Omit for every calendar that holds events.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cursor": {
+          "default": null,
+          "description": "Cursor from the previous page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "end": {
+          "description": "End of the range, as an ISO-8601 date or timestamp. Excluded.",
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "description": "Page size. Omitted means 25. More than 100 is rejected.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "Start of the range, as an ISO-8601 date or timestamp. Included.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "$defs": {
+        "EventOut": {
+          "properties": {
+            "alarms": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "all_day": {
+              "type": "boolean"
+            },
+            "attendees": {
+              "description": "As the event's author entered them.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "description": {
+              "description": "As the event's author wrote it.",
+              "type": "string"
+            },
+            "end": {
+              "type": "string"
+            },
+            "etag": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "recurrence_id": {
+              "description": "Pass as `occurrence` to change only this occurrence.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "recurring": {
+              "type": "boolean"
+            },
+            "start": {
+              "type": "string"
+            },
+            "summary": {
+              "description": "As the event's author wrote it.",
+              "type": "string"
+            },
+            "time_zone": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "uid": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "etag",
+            "uid",
+            "summary",
+            "description",
+            "start",
+            "end",
+            "time_zone",
+            "all_day",
+            "recurring",
+            "recurrence_id",
+            "attendees",
+            "alarms"
+          ],
+          "type": "object"
+        },
+        "SkippedOut": {
+          "description": "One item a listing left out.",
+          "properties": {
+            "name": {
+              "description": "The item's file name on the server.",
+              "type": "string"
+            },
+            "reason": {
+              "description": "Why it was left out.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "reason"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "events": {
+          "items": {
+            "$ref": "#/$defs/EventOut"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "skipped": {
+          "description": "The skipped items by file name and reason, up to 20; `warnings` counts all.",
+          "items": {
+            "$ref": "#/$defs/SkippedOut"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "description": "Items that could not be read and were skipped.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "events",
+        "next_cursor",
+        "warnings",
+        "skipped"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "calendar_update_event",
+    "title": "Update event",
+    "description": "Changes an event. Needs the etag from the last read; a changed event is refused. Applies to the whole series unless an occurrence is named. If the event has guests, iCloud emails them the change. Attendees replaces the guest list of the whole series: iCloud emails an invitation to each added guest and a cancellation to each removed one, so only change guests the user asked for. Only the organizer can change guests.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "attendees": {
+          "default": null,
+          "description": "The whole new guest list for the series, one plain address each, at most 50. It\nreplaces the old list: iCloud emails an invitation to each added guest and a\ncancellation to each removed one. An empty list removes every guest. Omit to\nleave the guests alone. Not allowed with `occurrence`. Leave your own address out.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "description": {
+          "default": null,
+          "description": "New notes. Omit to keep them.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "end": {
+          "default": null,
+          "description": "New end. Omit to keep it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "etag": {
+          "description": "The `etag` from the last read. A different one means the event changed.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Opaque event id.",
+          "type": "string"
+        },
+        "occurrence": {
+          "default": null,
+          "description": "For a repeating event: the `recurrence_id` of one occurrence to change on its own.\nOmit to change the whole series. Changing one occurrence needs `start` and `end`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "default": null,
+          "description": "New start. Omit to keep it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "default": null,
+          "description": "New title. Omit to keep it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "time_zone": {
+          "default": null,
+          "description": "IANA time zone for the new times. Omit to keep the event's zone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "etag"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "etag": {
+          "description": "The new `etag`, when the write returned one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "etag"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "reminders_create",
+    "title": "Create reminder",
+    "description": "Creates a reminder in a reminder list.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "due": {
+          "default": null,
+          "description": "Due date or timestamp, ISO-8601.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "list": {
+          "description": "List id from `reminders_list_lists`.",
+          "type": "string"
+        },
+        "notes": {
+          "default": null,
+          "description": "Notes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "default": null,
+          "description": "Priority from 1 (highest) to 9.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "Title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "list",
+        "title"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "etag": {
+          "description": "The new `etag`, when the write returned one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "etag"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "reminders_delete",
+    "title": "Delete reminder",
+    "description": "Deletes a reminder. Needs the etag from the last read; a changed reminder is refused.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "etag": {
+          "description": "The `etag` from the last read.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Opaque id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "etag"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deleted"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "reminders_list",
+    "title": "List reminders",
+    "description": "Lists reminders in one list or all lists. Open reminders only, unless include_completed is set. Titles and notes are as their author wrote them.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "cursor": {
+          "default": null,
+          "description": "Cursor from the previous page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "include_completed": {
+          "default": null,
+          "description": "Also return completed reminders. Omitted means open reminders only.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 25,
+          "description": "Page size. Omitted means 25. More than 100 is rejected.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "list": {
+          "default": null,
+          "description": "List id from `reminders_list_lists`. Omit for every list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "outputSchema": {
+      "$defs": {
+        "ReminderOut": {
+          "properties": {
+            "completed": {
+              "type": "boolean"
+            },
+            "due": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "etag": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "notes": {
+              "description": "As the reminder's author wrote it.",
+              "type": "string"
+            },
+            "priority": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "title": {
+              "description": "As the reminder's author wrote it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "etag",
+            "title",
+            "notes",
+            "due",
+            "priority",
+            "completed"
+          ],
+          "type": "object"
+        },
+        "SkippedOut": {
+          "description": "One item a listing left out.",
+          "properties": {
+            "name": {
+              "description": "The item's file name on the server.",
+              "type": "string"
+            },
+            "reason": {
+              "description": "Why it was left out.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "reason"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reminders": {
+          "items": {
+            "$ref": "#/$defs/ReminderOut"
+          },
+          "type": "array"
+        },
+        "skipped": {
+          "description": "The skipped items by file name and reason, up to 20; `warnings` counts all.",
+          "items": {
+            "$ref": "#/$defs/SkippedOut"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "description": "Items that could not be read and were skipped.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "reminders",
+        "next_cursor",
+        "warnings",
+        "skipped"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "reminders_list_lists",
+    "title": "List reminder lists",
+    "description": "Lists reminder lists. Only old-style lists can be reached; the result says so. Names are as their owner set them.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "outputSchema": {
+      "$defs": {
+        "ReminderListOut": {
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "description": "As the calendar's owner named it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "lists": {
+          "items": {
+            "$ref": "#/$defs/ReminderListOut"
+          },
+          "type": "array"
+        },
+        "note": {
+          "description": "Says that lists the Reminders app upgraded are not reachable.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "lists",
+        "note"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "reminders_update",
+    "title": "Update reminder",
+    "description": "Changes a reminder, including marking it completed. Needs the etag from the last read; a changed reminder is refused.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "completed": {
+          "default": null,
+          "description": "Mark completed or open. Omit to keep it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "due": {
+          "default": null,
+          "description": "New due date. Omit to keep it; an empty string removes it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "etag": {
+          "description": "The `etag` from the last read.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Opaque reminder id.",
+          "type": "string"
+        },
+        "notes": {
+          "default": null,
+          "description": "New notes. Omit to keep them.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "default": null,
+          "description": "New priority, 1 to 9. Omit to keep it; 0 removes it.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "default": null,
+          "description": "New title. Omit to keep it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "etag"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "etag": {
+          "description": "The new `etag`, when the write returned one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "etag"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    }
+  }
+]

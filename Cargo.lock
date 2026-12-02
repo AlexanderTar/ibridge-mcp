@@ -2139,7 +2139,9 @@ version = "1.1.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "ibridge-auth",
  "ibridge-core",
+ "ibridge-mail",
  "ibridge-testkit",
  "insta",
  "rmcp",
@@ -2157,6 +2159,7 @@ name = "ibridge-testkit"
 version = "1.1.0"
 dependencies = [
  "async-imap",
+ "base64 0.23.1",
  "bytes",
  "futures",
  "http",

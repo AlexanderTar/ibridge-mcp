@@ -2,12 +2,15 @@
 
 //! SQLite credential store. Tokens are the keys; the database holds ciphertext.
 
+mod download;
 mod manage;
 mod redact;
 mod seal;
 mod services;
 mod users;
 
+#[cfg(test)]
+pub(crate) use download::DOWNLOAD_LINK_TTL;
 pub(crate) use manage::{GrantKind, GrantSummary};
 pub use redact::{RedactingFields, redact};
 pub use services::Services;
@@ -521,7 +524,7 @@ impl Store {
     }
 }
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// Version 2 added `accounts.suspended`.
 const UPGRADE_1_TO_2: &str =
@@ -554,6 +557,24 @@ CREATE TABLE IF NOT EXISTS stripe_events (
 );
 ";
 
+/// Version 5 added `download_links`: one-time download links, each holding its own sealed copy
+/// of the password. It must match `schema.sql`.
+const UPGRADE_4_TO_5: &str = "
+CREATE TABLE IF NOT EXISTS download_links (
+    lookup BLOB NOT NULL PRIMARY KEY,
+    grant_id BLOB NOT NULL REFERENCES grants (id),
+    message_id TEXT NOT NULL,
+    part TEXT NOT NULL,
+    nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS download_links_by_grant ON download_links (grant_id);
+
+CREATE INDEX IF NOT EXISTS download_links_by_expiry ON download_links (expires_at);
+";
+
 async fn apply_schema(pool: &SqlitePool) -> Result<(), StoreError> {
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(pool)
@@ -564,13 +585,19 @@ async fn apply_schema(pool: &SqlitePool) -> Result<(), StoreError> {
         1 => {
             apply_schema_script(pool, UPGRADE_1_TO_2, 2).await?;
             apply_schema_script(pool, UPGRADE_2_TO_3, 3).await?;
-            apply_schema_script(pool, UPGRADE_3_TO_4, SCHEMA_VERSION).await?;
+            apply_schema_script(pool, UPGRADE_3_TO_4, 4).await?;
+            apply_schema_script(pool, UPGRADE_4_TO_5, SCHEMA_VERSION).await?;
         }
         2 => {
             apply_schema_script(pool, UPGRADE_2_TO_3, 3).await?;
-            apply_schema_script(pool, UPGRADE_3_TO_4, SCHEMA_VERSION).await?;
+            apply_schema_script(pool, UPGRADE_3_TO_4, 4).await?;
+            apply_schema_script(pool, UPGRADE_4_TO_5, SCHEMA_VERSION).await?;
         }
-        3 => apply_schema_script(pool, UPGRADE_3_TO_4, SCHEMA_VERSION).await?,
+        3 => {
+            apply_schema_script(pool, UPGRADE_3_TO_4, 4).await?;
+            apply_schema_script(pool, UPGRADE_4_TO_5, SCHEMA_VERSION).await?;
+        }
+        4 => apply_schema_script(pool, UPGRADE_4_TO_5, SCHEMA_VERSION).await?,
         SCHEMA_VERSION => {}
         _ => {
             return Err(internal(StoreFault(
@@ -1207,6 +1234,11 @@ async fn revoke(tx: &mut WriteTx, grant_id: &[u8]) -> Result<(), StoreError> {
         .execute(&mut **tx)
         .await
         .map_err(internal)?;
+    sqlx::query("DELETE FROM download_links WHERE grant_id = ?")
+        .bind(grant_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(internal)?;
     Ok(())
 }
 
@@ -1423,6 +1455,7 @@ mod tests {
             names,
             vec![
                 "accounts".to_owned(),
+                "download_links".to_owned(),
                 "grants".to_owned(),
                 "seals".to_owned(),
                 "stripe_events".to_owned(),
@@ -1435,7 +1468,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            version, 4,
+            version, 5,
             "the schema records user_version so a later package can migrate"
         );
         let temp = TempDb::new();
@@ -1448,7 +1481,7 @@ mod tests {
             .fetch_one(&opened.pool)
             .await
             .unwrap();
-        assert_eq!(again, 4, "opening an existing database keeps user_version");
+        assert_eq!(again, 5, "opening an existing database keeps user_version");
     }
 
     #[tokio::test]
@@ -1596,6 +1629,33 @@ mod tests {
             from_fresh,
             definitions(upgraded).await,
             "schema.sql and UPGRADE_3_TO_4 must agree"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_upgrade_script_and_the_fresh_schema_make_the_same_download_link_table() {
+        let fresh = Store::memory().await.unwrap();
+        let upgraded = empty_pool().await;
+        super::apply_schema_script(&upgraded, super::UPGRADE_4_TO_5, 5)
+            .await
+            .unwrap();
+        let definitions = |pool: SqlitePool| async move {
+            let rows: Vec<String> = sqlx::query_scalar(
+                "SELECT sql FROM sqlite_master WHERE tbl_name = 'download_links' AND sql IS NOT NULL ORDER BY name",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            rows.iter()
+                .map(|sql| sql.split_whitespace().collect::<Vec<_>>().join(" "))
+                .collect::<Vec<_>>()
+        };
+        let from_fresh = definitions(fresh.pool.clone()).await;
+        assert_eq!(from_fresh.len(), 3, "the table and its two indexes");
+        assert_eq!(
+            from_fresh,
+            definitions(upgraded).await,
+            "schema.sql and UPGRADE_4_TO_5 must agree"
         );
     }
 

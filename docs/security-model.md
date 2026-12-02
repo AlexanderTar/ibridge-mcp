@@ -9,6 +9,7 @@ The server needs your iCloud app-specific password to log in to iCloud for you. 
 - The database (`ibridge.db`) holds your iCloud address, one row per connected app or API key, and for each one a ciphertext of your password, a nonce, and a lookup hash of the token.
 - It never stores a token. It stores a one-way lookup hash, so it can find the right row when a token arrives.
 - There is no master key and no key file. Nothing in the server's settings or storage can decrypt a stored password.
+- A download link adds a short-lived row with its own sealed copy of the password (see [Download links](#download-links)).
 
 When Sign in with Apple is on (see [Identity and billing](#identity-and-billing)), the database also holds one row per user: the Firebase user id, Apple's user id, the Apple email (a private relay address is fine), a link to the one iCloud account the user connected, and, with billing on, the Stripe customer and subscription ids, the subscription status and its period end, and a complimentary flag. It never holds Apple's or Firebase's tokens or any card detail.
 
@@ -50,6 +51,42 @@ Both are optional and off by default. A self-hosted or local server is never gat
 - **Stripe** holds the card and the tax. The server never sees a card number. It sends the customer to Stripe-hosted Checkout and the customer portal, and learns the result from `POST /billing/webhook`. The webhook accepts a request only with a valid `Stripe-Signature` (HMAC-SHA-256 over the raw body with `IBRIDGE_STRIPE_WEBHOOK_SECRET`) whose timestamp is within five minutes, ignores an event id it has seen, and takes the subscription's status and period end from a fresh API read, not from the event body. `/billing/return` accepts only a Checkout Session that belongs to the signed-in user. Every Stripe request pins `Stripe-Version`.
 - **The access gate** is on `tools/call` only. Without an active plan (or the complimentary flag) a call returns an MCP tool error that links to `/account`; `tools/list` and sign-in still work. `past_due` keeps access. When billing is on, a grant that belongs to no user is denied.
 - **Allowlist and billing do not mix for users with no linked address.** A signed-in user who has not connected an iCloud address yet is told the service is private and is not offered a plan, because nobody should pay before the server knows they may join. Comp such a user by uid with `ibridge admin comp`.
+
+## Download links
+
+For a large attachment, the hosted server can hand out a one-time link that sends the whole file in one request, so a client with a shell does not need about 1,300 calls for a 20 MB file. `mail_get_attachment` returns it as `download_url` with the first page of any file over 1 MiB (the most a client shows whole), together with `download_expires_in_seconds`. A local server and a smaller file get none.
+
+**Why it needs its own secret.** A plain request to the link has no bearer token, and every stored password opens only with the token that sealed it. So the server mints a random 256-bit secret for the link (`ibd_` and 43 characters), seals one more copy of the password under it with the same scheme as [Sealing](#sealing) (HKDF-SHA-256 for the key and the lookup hash, AES-256-GCM, a random nonce), and puts the secret in the URL only.
+
+**What is stored**, in the `download_links` table: the lookup hash of the secret, the nonce and ciphertext, the grant id, the message id and part the link is for, and its expiry. The associated data is the iCloud address, the grant, the message id, the part and the expiry, so a row edited to name another message, part or expiry, or moved to another account, does not open. The database holds no plaintext password, no raw secret and no mail content. A database copy or a backup also holds links that were live when it was taken, which are sealed and expire after five minutes.
+
+**Life of a link.**
+
+- It lasts five minutes.
+- It opens once: the row is deleted in the same transaction that reads it, whether the link then opens, has expired, or the fetch from iCloud fails. A failed download needs a new call to `mail_get_attachment`.
+- Expired rows are deleted when any link is minted or opened and by the account cache's timer, so a quiet server does not keep them.
+- Revoking a grant or deleting an account deletes its links. A link of a suspended account is refused.
+- A request that matches no row takes no write lock and spends nothing, so guessing does not spend a real link.
+
+**The route.** `GET /download/{secret}` is the only method that opens a link. `HEAD` and every other method get 405 before the link is looked at, so a scanner that probes with `HEAD` spends nothing. An unknown, used, expired, tampered or revoked link all get the same empty 404, with the same headers, so a caller learns nothing about which it was. The route sits behind the hosted limits:
+
+- One body limit and the 60-second timeout to response headers that every route has. The server fetches the whole message from iCloud and then sends the part, so the 60 seconds bound the fetch. A fetch that does not finish in time gets a 504, and the link is spent.
+- At most 30 requests a minute per client address (a 429, answered before the link is opened). The address is read as for sign-in: from `X-Forwarded-For` only when `IBRIDGE_BEHIND_PROXY` is on.
+- At most four downloads at once on the whole server (a 503, answered before the link is opened), because each holds the message and the decoded part in memory.
+
+A download answers with `Content-Disposition: attachment` and a file name that cannot name a path or break the header (control characters, `/`, `\` and invisible or bidirectional characters are removed or replaced, and the plain `filename` is ASCII), `Content-Type: application/octet-stream` whatever type the sender declared (the route shares its origin with the sign-in pages, so a declared `text/html` or `image/svg+xml` never reaches the browser), `X-Content-Type-Options: nosniff`, a sandboxing `Content-Security-Policy`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and no cookie. The request log records the method and the path with the secret scrubbed (any `ibd_` value is replaced like a token), never the headers. No log line holds the secret, the password or the file. The password is wiped after the call, like any other, and the server contacts no new host: only iCloud's mail host, as for any attachment read.
+
+**Threat: the URL is a bearer credential for one file.** Whoever holds the URL while it is live can download that one file once. The URL is in the tool result, so it lands in the client's transcript, in any log the client keeps, and in whatever model context the client sends it to. Limits that hold it: five minutes, one use, one file, and a read of that file the grant could already make by paging. A read-only grant gets links too, because they read what its pages read. The link opens no other message, part or tool.
+
+**Residual risk.**
+
+- The hosting platform's own request logs (Render, and any proxy or CDN in front of it) record the full `/download/{secret}` path, outside the server's scrubber. An unused link sits there, usable by anyone who can read those logs, until it is used or expires.
+- A link in a transcript is usable by whoever reads that transcript first, until it is used or expires. A client that shares or syncs transcripts, or a link scanner or preview bot that sends `GET` before the caller, can use it or spend it. Using it spends it; a caller who finds it spent asks again.
+- For five minutes a stolen copy of the database together with a leaked URL is enough to open that password. Either alone is not: the database holds no raw secret, and the URL holds no password. Without a link, sealing needs a token the client holds; with one, it also opens for the link's holder, for those five minutes.
+- A password that Apple has revoked fails the download as a bad gateway. That failure is not counted toward revoking the grant, as a failed `/mcp` call is.
+- The server holds the whole message and the decoded part in memory for a download. The cap of four at once bounds it, and iCloud's message size limit bounds one.
+- The per-address rate limit shares the limits of the sign-in pages: clients behind one address share a budget.
+- An operator or an attacker who controls the running server can read the password as always (see [Limits of sealing](#limits-of-sealing)); links do not change that.
 
 ## Threat model
 

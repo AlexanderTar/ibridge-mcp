@@ -52,6 +52,7 @@ impl MailApi for NoMail {
         _id: &MessageId,
         _part: &str,
         _offset: usize,
+        _read: ibridge_core::AttachmentRead,
     ) -> Result<MailPart, CoreError> {
         refused()
     }

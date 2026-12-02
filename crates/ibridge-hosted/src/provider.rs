@@ -36,6 +36,7 @@ use rmcp::service::RequestContext;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
+use crate::download::{LinkOffers, with_grant};
 use crate::middleware::CallAuth;
 use crate::server::{ScopedServers, ServerSource, call_auth};
 use crate::store::{GrantId, Services, Store};
@@ -115,7 +116,7 @@ impl Gate {
 struct Watch {
     store: Store,
     account_url: String,
-    clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
+    clock: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
 
 /// The cache's entries: one per account and per set of services its grants found on.
@@ -208,7 +209,7 @@ impl<S: ServerHandler> ServerHandler for Account<S> {
         let mut result = with_call_credentials(
             credentials,
             Arc::clone(&log),
-            self.inner.call_tool(request, context),
+            with_grant(grant, self.inner.call_tool(request, context)),
         )
         .await;
         self.gate.touch();
@@ -240,6 +241,8 @@ pub struct AccountCache<B: Backend> {
     backend: B,
     idle: Duration,
     watch: Arc<Watch>,
+    /// Where download links point, such as `https://mcp.ibridge.fyi/download/`, when they are on.
+    download_base: Option<String>,
     entries: Arc<Mutex<Entries<AccountServer<B>>>>,
 }
 
@@ -256,10 +259,19 @@ impl<B: Backend> AccountCache<B> {
             watch: Arc::new(Watch {
                 store,
                 account_url,
-                clock: Box::new(SystemTime::now),
+                clock: Arc::new(SystemTime::now),
             }),
+            download_base: None,
             entries: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Turns on one-time download links for large attachments. A link is `base` and the
+    /// link's secret, so `base` ends with a slash and names the download route.
+    #[must_use]
+    pub(crate) fn download_links_at(mut self, base: String) -> Self {
+        self.download_base = Some(base);
+        self
     }
 
     /// Drops an account's providers after `idle` with no calls.
@@ -276,9 +288,19 @@ impl<B: Backend> AccountCache<B> {
         self.watch = Arc::new(Watch {
             store: self.watch.store.clone(),
             account_url: self.watch.account_url.clone(),
-            clock: Box::new(clock),
+            clock: Arc::new(clock),
         });
         self
+    }
+
+    /// The cache's clock, which a test can run ahead of the real one.
+    pub(crate) fn now(&self) -> SystemTime {
+        (self.watch.clock)()
+    }
+
+    /// A mail backend for `apple_id` that holds no password, for a caller that brings one.
+    pub(crate) fn mail(&self, apple_id: &AppleId) -> Arc<B::Mail> {
+        self.backend.open(apple_id).mail
     }
 
     /// How many accounts are cached.
@@ -306,24 +328,32 @@ impl<B: Backend> AccountCache<B> {
             .retain(|(owner, _), _| owner != apple_id);
     }
 
-    /// Closes idle accounts on a timer, so a quiet server does not keep sockets open.
+    /// Closes idle accounts and drops expired download links on a timer, so a quiet server does
+    /// not keep sockets or sealed passwords around.
     ///
     /// The task ends when the cache is dropped.
     pub fn spawn_sweeper(&self) -> tokio::task::JoinHandle<()> {
         let entries = Arc::downgrade(&self.entries);
+        let watch = Arc::downgrade(&self.watch);
         let idle = self.idle;
         let every = (idle / 4).max(Duration::from_millis(10));
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(every);
             loop {
                 tick.tick().await;
-                let Some(entries) = entries.upgrade() else {
+                let (Some(entries), Some(watch)) = (entries.upgrade(), watch.upgrade()) else {
                     return;
                 };
                 entries
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .retain(|_, entry| !entry.gate.expired(idle));
+                // Expired download links hold sealed passwords; a quiet server drops them too.
+                // A store fault is tried again on the next tick.
+                let _ = watch
+                    .store
+                    .sweep_expired_download_links((watch.clock)())
+                    .await;
             }
         })
     }
@@ -369,6 +399,13 @@ impl<B: Backend> AccountCache<B> {
             }
             if services.contacts.is_some() {
                 inner = inner.without_contacts();
+            }
+            if let Some(base) = &self.download_base {
+                inner = inner.with_download_links(Arc::new(LinkOffers::new(
+                    self.watch.store.clone(),
+                    Arc::clone(&self.watch.clock),
+                    base.clone(),
+                )));
             }
             Account {
                 inner,
@@ -547,6 +584,7 @@ mod tests {
             _id: &MessageId,
             _part: &str,
             _offset: usize,
+            _read: ibridge_core::AttachmentRead,
         ) -> Result<MailPart, CoreError> {
             Err(OFF)
         }
@@ -920,6 +958,50 @@ mod tests {
             1,
             "both spellings share one pool and its connection"
         );
+    }
+
+    #[tokio::test]
+    async fn sweeper_removes_expired_download_links_with_no_further_calls() {
+        let rig = rig(FakeScript::default(), None, Duration::from_millis(40)).await;
+        let bearer = token(
+            &rig.store,
+            "ada@icloud.com",
+            "abcd-efgh-ijkl-mnop",
+            Scope::ReadWrite,
+        )
+        .await;
+        let call = rig
+            .store
+            .open_for_call(&bearer, SystemTime::now())
+            .await
+            .expect("opens");
+        let credentials = ibridge_auth::Credentials::new(call.apple_id, call.secret);
+        let long_ago = SystemTime::now() - Duration::from_hours(1);
+        rig.store
+            .mint_download_link(call.grant_id, &credentials, "INBOX:1", "2", long_ago)
+            .await
+            .expect("an expired link");
+        let links = || async {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM download_links")
+                .fetch_one(rig.store.pool())
+                .await
+                .expect("count")
+        };
+        assert_eq!(
+            links().await,
+            1,
+            "the expired link is there before the sweep"
+        );
+
+        let sweeper = rig.cache.spawn_sweeper();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while links().await != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the sweeper removes the expired link");
+        sweeper.abort();
     }
 
     #[tokio::test]

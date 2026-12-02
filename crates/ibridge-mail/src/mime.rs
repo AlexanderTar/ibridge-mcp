@@ -4,12 +4,20 @@
 
 use std::borrow::Cow;
 
-use ibridge_core::{Attachment, AttachmentInfo, CoreError, Unsubscribe, UnsubscribeMail};
+use ibridge_core::{
+    Attachment, AttachmentInfo, AttachmentRead, CoreError, NATIVE_MAX_BYTES, Unsubscribe,
+    UnsubscribeMail, native_kind,
+};
 use mail_parser::decoders::html::html_to_text;
 use mail_parser::{AddressList, Message, MessageParser, MessagePart, PartKind};
 
 const BODY_WINDOW: usize = 40_000;
-const BINARY_LIMIT: usize = 65_536;
+/// Bytes of a binary attachment in one page (16 KiB, 21,848 base64 characters).
+///
+/// The tool result carries the page twice (as text and as structured content), and
+/// Claude Code caps an MCP tool result at 25,000 tokens by default. 16 KiB of base64
+/// is a few thousand tokens, so a page stays under that cap in either copy.
+pub(crate) const BINARY_WINDOW: usize = 16_384;
 const MAX_ADDRESS: usize = 254;
 const MAX_SUBJECT: usize = 200;
 const MAX_BODY: usize = 1_000;
@@ -18,6 +26,16 @@ const MAX_URI: usize = 2_048;
 /// Whether `bytes` is a message the parser can read.
 pub(crate) fn parses(bytes: &[u8]) -> bool {
     MessageParser::new().parse(bytes).is_some()
+}
+
+/// The sender address and subject a search lists for a message, or `None` when
+/// the message cannot be read.
+pub(crate) fn search_headers(bytes: &[u8]) -> Option<(String, String)> {
+    let message = MessageParser::new().parse(bytes)?;
+    Some((
+        first_address(message.from()),
+        message.subject().map_or(String::new(), str::to_owned),
+    ))
 }
 
 pub(crate) struct ReadMessage {
@@ -231,17 +249,18 @@ fn body_text<'m>(message: &'m Message<'m>) -> Cow<'m, str> {
     message.body_text(0).unwrap_or(Cow::Borrowed(""))
 }
 
-/// One attachment. Text parts use the same 40,000-scalar window as a body.
-/// A binary part over 64 KiB is refused.
+/// One attachment. Text parts use the same 40,000-scalar window as a body, and
+/// `offset` counts scalars. A binary part is read in pages of 16 KiB, or whole when `read`
+/// allows it and it is a native image that fits, and `offset` counts bytes; an offset past the end reads nothing.
 ///
 /// # Errors
 ///
-/// Returns [`CoreError::NotFound`] when the part is not an attachment, and
-/// [`CoreError::InvalidInput`] when a binary part is over 64 KiB.
+/// Returns [`CoreError::NotFound`] when the part is not an attachment.
 pub(crate) fn read_attachment(
     bytes: &[u8],
     part: &str,
     offset: usize,
+    read: AttachmentRead,
 ) -> Result<(Attachment, Option<usize>), CoreError> {
     let message = MessageParser::new()
         .parse(bytes)
@@ -260,18 +279,22 @@ pub(crate) fn read_attachment(
             next_offset,
         ));
     }
-    if found.decoded_len() > BINARY_LIMIT {
-        return Err(CoreError::InvalidInput(
-            "binary attachment is too large".to_owned(),
-        ));
-    }
+    let decoded = found.decoded();
+    let whole = read == AttachmentRead::Whole
+        && offset == 0
+        && native_kind(&info.content_type).is_some()
+        && decoded.len() <= NATIVE_MAX_BYTES;
+    let window = if whole { decoded.len() } else { BINARY_WINDOW };
+    let start = offset.min(decoded.len());
+    let end = start.saturating_add(window).min(decoded.len());
+    let next_offset = (end < decoded.len()).then_some(end);
     Ok((
         Attachment {
             info,
             text: None,
-            bytes: Some(found.decoded().into_owned()),
+            bytes: Some(decoded[start..end].to_vec()),
         },
-        None,
+        next_offset,
     ))
 }
 
@@ -300,18 +323,51 @@ fn window(text: &str, offset: usize) -> (String, Option<usize>) {
 }
 
 fn attachment_part<'m>(message: &'m Message<'m>, part: &str) -> Result<MessagePart<'m>, CoreError> {
-    let id = part
-        .parse::<mail_parser::PartId>()
-        .map_err(|_| CoreError::NotFound)?;
     message
         .attachments()
-        .find(|item| item.id() == id)
+        .find(|item| section_of(*item) == part)
         .ok_or(CoreError::NotFound)
+}
+
+/// The IMAP section number of `part`: `2` for the second child of the message, `1.2` for the
+/// second child of its first child. A message that is not multipart has the one section `1`.
+/// It is the identifier an attachment is listed and fetched by, so a client can read the part
+/// with a partial `BODY[<section>]` fetch.
+fn section_of(part: MessagePart<'_>) -> String {
+    let mut numbers = Vec::new();
+    let mut current = part;
+    while let Some(parent) = current.parent() {
+        let index = parent
+            .children()
+            .position(|child| child.id() == current.id())
+            .unwrap_or(0);
+        numbers.push(index + 1);
+        current = parent;
+    }
+    if numbers.is_empty() {
+        numbers.push(1);
+    }
+    numbers.reverse();
+    let numbers: Vec<String> = numbers.iter().map(ToString::to_string).collect();
+    numbers.join(".")
+}
+
+/// The listing entry for a part from its own header block, with a size the caller knows.
+/// `None` when the header block does not parse.
+pub(crate) fn part_info(header: &[u8], part: &str, size: u64) -> Option<AttachmentInfo> {
+    let message = MessageParser::new().parse(header)?;
+    let root = message.root_part();
+    Some(AttachmentInfo {
+        part: part.to_owned(),
+        content_type: content_type(root),
+        size,
+        name: root.attachment_name().map_or(String::new(), str::to_owned),
+    })
 }
 
 fn attachment_info(part: MessagePart<'_>) -> AttachmentInfo {
     AttachmentInfo {
-        part: part.id().to_string(),
+        part: section_of(part),
         content_type: content_type(part),
         size: u64::try_from(part.decoded_len()).unwrap_or(u64::MAX),
         name: part.attachment_name().map_or(String::new(), str::to_owned),

@@ -138,17 +138,38 @@ expression: tools
   {
     "name": "mail_get_attachment",
     "title": "Get attachment",
-    "description": "Fetches one attachment as text or as a small inline file. The file name and text are as the sender wrote them.",
+    "description": "Fetches one attachment. A PNG, JPEG, GIF or WebP image of at most 1 MiB (1,048,576 bytes) comes back as an image you can see, and a PDF of at most 1 MiB as an embedded document, in one call with offset 0; the structured content then holds only name, content_type and size. Any other binary file, a larger one, a call with an offset, or form \"bytes\" returns a page of up to 16 KiB as base64: in the text by default, or only in structured content bytes_base64 with form \"bytes\", which scripts use. While next_offset is set, call again with offset set to it; decode each page and join them in order to rebuild the file. A 20 MB file is 1,280 pages, about 21 minutes at 60 calls a minute. On the hosted server the first page of a file over 1 MiB also comes with download_url (named in the summary, and in structured content with download_expires_in_seconds): a one-time https link that sends the whole file in one request. Fetch it with curl or a script within 5 minutes, it works once, and anyone who holds it can download that file, so do not share it. mail_save_attachment (local stdio) saves a file in one call. Text is returned as text. The file name and text are as the sender wrote them.",
     "inputSchema": {
+      "$defs": {
+        "AttachmentForm": {
+          "description": "Where the bytes of a binary attachment page go in the tool result.",
+          "oneOf": [
+            {
+              "const": "auto",
+              "description": "In the text content, once.",
+              "type": "string"
+            },
+            {
+              "const": "bytes",
+              "description": "In `structuredContent.bytes_base64`, once.",
+              "type": "string"
+            }
+          ]
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
+        "form": {
+          "$ref": "#/$defs/AttachmentForm",
+          "description": "How a binary page comes back. `auto` (the default) puts the base64 in the text\ncontent, which is what a model reads, and leaves it out of `structuredContent`.\n`bytes` puts it in `structuredContent.bytes_base64` only, for a program that\nreads that field."
+        },
         "id": {
           "description": "Opaque message id.",
           "type": "string"
         },
         "offset": {
           "default": 0,
-          "description": "Unicode scalar offset into a text part. Omitted means the start.",
+          "description": "Where to start. For a text part, a Unicode scalar offset; for a binary\npart, a byte offset. Omitted means the start. Pass the previous\n`next_offset` to read the next page.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -168,6 +189,7 @@ expression: tools
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
         "bytes_base64": {
+          "description": "One page of a binary part: up to 16,384 decoded bytes, base64 encoded.\nJoin the decoded pages in order to rebuild the file.",
           "type": [
             "string",
             "null"
@@ -176,10 +198,27 @@ expression: tools
         "content_type": {
           "type": "string"
         },
+        "download_expires_in_seconds": {
+          "description": "How long `download_url` works, in seconds from now.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "download_url": {
+          "description": "Hosted server only: a one-time `https` link that sends the whole file in one request,\ngiven with the first page of a file over 1 MiB. Anyone who holds the link can download\nthe file once until it expires, so keep it out of anything you share.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "type": "string"
         },
         "next_offset": {
+          "description": "The `offset` of the next page, or null on the last page.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -188,6 +227,7 @@ expression: tools
           ]
         },
         "size": {
+          "description": "The whole attachment's size in decoded bytes, not this page's.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

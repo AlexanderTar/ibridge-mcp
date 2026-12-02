@@ -5,7 +5,7 @@
 use ibridge_core::{
     Calendar, CalendarProvider, CompletedFilter, ContactsProvider, CoreError, ETag, Event,
     EventDraft, EventList, EventQuery, Reminder, ReminderDraft, ReminderList, ReminderPage,
-    RemindersProvider, ResourcePath, UPGRADED_LISTS_NOTE, UpdateScope, decode_resource,
+    RemindersProvider, ResourcePath, Skipped, UPGRADED_LISTS_NOTE, UpdateScope, decode_resource,
     encode_resource,
 };
 use rmcp::handler::server::wrapper::Parameters;
@@ -16,7 +16,8 @@ use rmcp::tool_router;
 use crate::calendar_dto::{
     CalendarListOut, CalendarOut, CreateEventParams, CreateReminderParams, DeleteOut, DeleteParams,
     EventListOut, EventOut, GetByIdParams, ListEventsParams, ListRemindersParams, ReminderListOut,
-    ReminderListsOut, ReminderOut, RemindersOut, UpdateEventParams, UpdateReminderParams, WriteOut,
+    ReminderListsOut, ReminderOut, RemindersOut, SkippedOut, UpdateEventParams,
+    UpdateReminderParams, WriteOut,
 };
 use crate::handler::{IbridgeServer, mapped, page_limit, respond};
 use crate::mail_api::MailApi;
@@ -213,6 +214,7 @@ where
                 events: events.iter().map(event_out).collect(),
                 next_cursor,
                 warnings: listed.warnings,
+                skipped: listed.skipped.iter().map(skipped_out).collect(),
             },
             summary,
         )
@@ -422,12 +424,17 @@ where
         let _permit = self.permit().await?;
         let listed = try_cal!(self.calendar.list(list.as_ref(), filter).await);
         let (reminders, next_cursor) = page(listed.reminders, limit, start_at);
-        let summary = format!("{} reminders", reminders.len());
+        let summary = if listed.warnings == 0 {
+            format!("{} reminders", reminders.len())
+        } else {
+            format!("{} reminders, {} skipped", reminders.len(), listed.warnings)
+        };
         respond(
             &RemindersOut {
                 reminders: reminders.iter().map(reminder_out).collect(),
                 next_cursor,
                 warnings: listed.warnings,
+                skipped: listed.skipped.iter().map(skipped_out).collect(),
             },
             summary,
         )
@@ -576,6 +583,13 @@ pub(crate) fn capped(text: &str) -> String {
     };
     let missing = text[end..].chars().count();
     format!("{}\n[truncated, {missing} more characters]", &text[..end])
+}
+
+fn skipped_out(skipped: &Skipped) -> SkippedOut {
+    SkippedOut {
+        name: strip_hidden(&skipped.name),
+        reason: skipped.reason.as_str().to_owned(),
+    }
 }
 
 fn event_out(event: &Event) -> EventOut {

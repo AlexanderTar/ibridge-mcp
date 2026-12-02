@@ -19,8 +19,9 @@ pub enum MappedError {
 
 /// Turns a provider error into an MCP error.
 ///
-/// Bad input is `invalid_params`. Not found and conflict are tool errors that
-/// say what to do next. Authentication tells the user to run `ibridge login`.
+/// Bad input is `invalid_params`. Not found, conflict and a reminders list passed as a
+/// calendar are tool errors that say what to do next. Authentication tells the user to
+/// run `ibridge login`.
 /// Every other failure is an internal error whose message drops protocol text.
 #[must_use]
 pub fn map_core_error(error: &CoreError) -> MappedError {
@@ -31,6 +32,9 @@ pub fn map_core_error(error: &CoreError) -> MappedError {
         CoreError::NotFound => {
             MappedError::Tool(Cow::Borrowed("not found; check the id and fetch it again"))
         }
+        CoreError::NotACalendar => MappedError::Tool(Cow::Borrowed(
+            "this is a reminders list, not a calendar; use reminders_list to read its reminders",
+        )),
         CoreError::Conflict => {
             MappedError::Tool(Cow::Borrowed("changed since you read it; fetch it again"))
         }

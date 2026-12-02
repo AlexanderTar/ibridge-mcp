@@ -5,6 +5,7 @@
 mod fetch;
 mod mailbox;
 mod pool;
+mod range;
 mod search;
 mod tls;
 mod write;

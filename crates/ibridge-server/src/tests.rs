@@ -8,6 +8,7 @@ use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::Tool;
 
 use crate::account::{AccountSnapshot, ServiceStatus};
+use crate::calendar_tools::NoCalendar;
 use crate::dto::{SearchParams, SendParams, UnsubscribeParams};
 use crate::handler::IbridgeServer;
 use crate::mail_api::{MailApi, MailBody, MailDest, MailHitPage, MailPart, SentMail};
@@ -74,6 +75,7 @@ macro_rules! idle_mail {
             _id: &MessageId,
             _part: &str,
             _offset: usize,
+            _read: ibridge_core::AttachmentRead,
         ) -> Result<MailPart, CoreError> {
             unsupported()
         }
@@ -170,6 +172,30 @@ fn tools_list_snapshot() {
             tool.annotations.is_some(),
             "{} has no annotations",
             tool.name
+        );
+    }
+    insta::assert_json_snapshot!(tools);
+}
+
+#[test]
+fn calendar_tools_list_snapshot() {
+    let tools: Vec<Tool> = IbridgeServer::read_write(account(), Arc::new(Idle))
+        .with_calendar(Arc::new(NoCalendar))
+        .tools()
+        .into_iter()
+        .filter(|tool| tool.name.starts_with("calendar_") || tool.name.starts_with("reminders_"))
+        .collect();
+    for name in ["calendar_list_events", "reminders_list"] {
+        let output = require(&tools, name)
+            .output_schema
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name} has no output schema"));
+        assert!(
+            output
+                .get("properties")
+                .and_then(|properties| properties.get("skipped"))
+                .is_some(),
+            "{name} reports the items it skipped"
         );
     }
     insta::assert_json_snapshot!(tools);

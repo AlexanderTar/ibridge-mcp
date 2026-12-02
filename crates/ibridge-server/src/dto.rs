@@ -108,9 +108,29 @@ pub struct GetAttachmentParams {
     pub id: String,
     /// Part identifier from `mail_get_message`.
     pub part: String,
-    /// Unicode scalar offset into a text part. Omitted means the start.
+    /// Where to start. For a text part, a Unicode scalar offset; for a binary
+    /// part, a byte offset. Omitted means the start. Pass the previous
+    /// `next_offset` to read the next page.
     #[serde(default)]
     pub offset: u64,
+    /// How a binary page comes back. `auto` (the default) puts the base64 in the text
+    /// content, which is what a model reads, and leaves it out of `structuredContent`.
+    /// `bytes` puts it in `structuredContent.bytes_base64` only, for a program that
+    /// reads that field.
+    #[serde(default)]
+    pub form: AttachmentForm,
+}
+
+/// Where the bytes of a binary attachment page go in the tool result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum AttachmentForm {
+    /// In the text content, once.
+    #[default]
+    Auto,
+    /// In `structuredContent.bytes_base64`, once.
+    Bytes,
 }
 
 /// Arguments for `mail_save_attachment`.
@@ -221,10 +241,22 @@ pub(crate) enum UnsubscribeMethodOut {
 pub(crate) struct AttachmentOut {
     pub(crate) content_type: String,
     pub(crate) name: String,
+    /// The whole attachment's size in decoded bytes, not this page's.
     pub(crate) size: u64,
     pub(crate) text: Option<String>,
+    /// One page of a binary part: up to 16,384 decoded bytes, base64 encoded.
+    /// Join the decoded pages in order to rebuild the file.
     pub(crate) bytes_base64: Option<String>,
+    /// The `offset` of the next page, or null on the last page.
     pub(crate) next_offset: Option<u64>,
+    /// Hosted server only: a one-time `https` link that sends the whole file in one request,
+    /// given with the first page of a file over 1 MiB. Anyone who holds the link can download
+    /// the file once until it expires, so keep it out of anything you share.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) download_url: Option<String>,
+    /// How long `download_url` works, in seconds from now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) download_expires_in_seconds: Option<u64>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

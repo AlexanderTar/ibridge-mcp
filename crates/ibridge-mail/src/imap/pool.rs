@@ -360,7 +360,7 @@ where
             }
             Ok(None) => return Err(CoreError::Network),
             Err(error) => {
-                if error.to_string().contains("during parsing") {
+                if is_parse_failure(&error) {
                     return Ok(Checked { unparsed: true });
                 }
                 return Err(CoreError::Network);
@@ -387,10 +387,23 @@ pub(super) fn done_status(
     Err(CoreError::Protocol("imap command failed".to_owned()))
 }
 
+/// Whether `read_response` gave up on a line the parser rejects.
+///
+/// async-imap reports it as `io::Error::other` with the nom error and the unread
+/// buffer in its text, so the text is never read: it holds mail. Socket and TLS
+/// failures carry an OS code or a specific kind instead.
+///
+/// The same shape covers async-imap's "incoming data too large", raised when a reply
+/// outgrows its buffer. That stream is unusable as well, so dropping the session is right.
+fn is_parse_failure(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::Other && error.get_ref().is_some()
+}
+
+/// Whether the server itself refused with `THROTTLED`. Only the text of a `NO` or
+/// `BAD` counts: any other error can carry mail text from an unparsed reply.
 fn throttled(error: &ImapError) -> bool {
-    let text = match error {
-        ImapError::No(text) | ImapError::Bad(text) => text.as_str(),
-        other => return other.to_string().to_ascii_uppercase().contains("THROTTLED"),
+    let (ImapError::No(text) | ImapError::Bad(text)) = error else {
+        return false;
     };
     text.to_ascii_uppercase().contains("THROTTLED")
 }
@@ -651,6 +664,64 @@ mod tests {
         )
         .await
         .expect("a write after an unparsed reply works");
+        assert_eq!(fake.login_count(), 2, "the broken session is replaced");
+        assert!(
+            fresh_login_without_probe(&fake.commands()),
+            "the broken session is dropped, not probed, commands {:?}",
+            fake.commands()
+        );
+    }
+
+    fn corrupt_status(text: &str) -> FakeScript {
+        FakeScript {
+            corrupt_status_once: Some(text.to_owned()),
+            ..FakeScript::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_network_failure_in_the_status_loop_drops_the_session() {
+        let (fake, pool) = pool(corrupt_status("broken"));
+        let listed = pool.list_mailboxes().await;
+        assert!(
+            matches!(listed, Err(CoreError::Network)),
+            "a dead stream is not a mailbox with no mail, got {listed:?}"
+        );
+        pool.list_mailboxes().await.expect("the next listing works");
+        assert_eq!(fake.login_count(), 2, "the dead session is replaced");
+        assert!(
+            fresh_login_without_probe(&fake.commands()),
+            "the dead session is dropped, not probed, commands {:?}",
+            fake.commands()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_parse_error_that_holds_the_word_throttled_is_not_rate_limited() {
+        let (_fake, pool) = pool(corrupt_status("THROTTLED"));
+        let listed = pool.list_mailboxes().await;
+        assert!(
+            matches!(listed, Err(CoreError::Network)),
+            "mail text must not pass for a server refusal, got {listed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_write_whose_own_reply_is_unparsed_ends_the_session() {
+        let (fake, pool) = pool(FakeScript {
+            corrupt_write_once: true,
+            ..FakeScript::default()
+        });
+        let change = FlagChange {
+            seen: Some(true),
+            flagged: None,
+        };
+        pool.store_flags(&message_id(4), &change)
+            .await
+            .expect("an unparsed reply is not an error by itself");
+        pool.store_flags(&message_id(4), &change)
+            .await
+            .expect("the next write works");
         assert_eq!(fake.login_count(), 2, "the broken session is replaced");
         assert!(
             fresh_login_without_probe(&fake.commands()),

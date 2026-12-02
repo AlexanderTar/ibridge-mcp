@@ -61,13 +61,56 @@ pub struct Event {
     pub alarms: Vec<String>,
 }
 
-/// Events from a query, with a count of items that were skipped.
+/// Why a listing left an item out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SkipReason {
+    /// The server sent the item with no calendar data.
+    NoData,
+    /// The item is not a readable iCalendar object, or its `ETag` is not usable.
+    Unreadable,
+    /// The item's file name cannot be used as an id.
+    UnreadableName,
+    /// Some occurrences of a recurring event could not be worked out, so some may be missing.
+    IncompleteRecurrence,
+}
+
+impl SkipReason {
+    /// Short text for a tool result.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoData => "the server sent no calendar data",
+            Self::Unreadable => "the item cannot be read",
+            Self::UnreadableName => "the file name cannot be used as an id",
+            Self::IncompleteRecurrence => {
+                "some occurrences of the recurrence could not be worked out"
+            }
+        }
+    }
+}
+
+/// One item a listing left out, by its file name on the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skipped {
+    /// The file name, the last part of the item's address.
+    pub name: String,
+    /// Why it was left out.
+    pub reason: SkipReason,
+}
+
+/// The most skipped items a listing names; `warnings` still counts all of them.
+pub const MAX_NAMED_SKIPS: usize = 20;
+
+/// Events from a query, with the items that were skipped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventList {
     /// Occurrences in start order.
     pub events: Vec<Event>,
     /// Items that could not be read and were left out.
     pub warnings: u32,
+    /// The first of those items, named, up to [`MAX_NAMED_SKIPS`].
+    pub skipped: Vec<Skipped>,
 }
 
 /// Fields written by create and update.
@@ -204,13 +247,15 @@ pub struct Reminder {
     pub completed: bool,
 }
 
-/// Reminders from a query, with a count of items that were skipped.
+/// Reminders from a query, with the items that were skipped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReminderPage {
     /// The reminders, in the order the lists returned them.
     pub reminders: Vec<Reminder>,
     /// Items that could not be read and were left out.
     pub warnings: u32,
+    /// The first of those items, named, up to [`MAX_NAMED_SKIPS`].
+    pub skipped: Vec<Skipped>,
 }
 
 /// Fields written by create and update. An update replaces all of them, so a

@@ -515,14 +515,25 @@ mod tests {
 
     /// A session with a cap of one send an hour, over a server that misbehaves as `fault`.
     async fn capped_session(fault: Fault) -> (SmtpCapture, MailSession<FakeImap>) {
+        capped_session_with(fault, None).await
+    }
+
+    /// Like [`capped_session`], with an overall send deadline when `deadline` is set.
+    async fn capped_session_with(
+        fault: Fault,
+        deadline: Option<std::time::Duration>,
+    ) -> (SmtpCapture, MailSession<FakeImap>) {
         let capture = SmtpCapture::start_faulty(fault).await;
         let fake = FakeImap::spawn(FakeScript {
             unsubscribe_messages: true,
             ..FakeScript::default()
         });
         let imap = ImapPool::new(credentials(), fake);
-        let smtp = SmtpClient::plain(credentials(), capture.host(), capture.port())
+        let mut smtp = SmtpClient::plain(credentials(), capture.host(), capture.port())
             .expect("loopback host is allowed");
+        if let Some(deadline) = deadline {
+            smtp = smtp.with_deadline(deadline);
+        }
         let session = MailSession::with_limits(
             imap,
             smtp,
@@ -542,6 +553,26 @@ mod tests {
             .send(&draft())
             .await
             .expect_err("the server went silent");
+        assert!(matches!(first, CoreError::SendUnconfirmed), "got {first:?}");
+        let second = session.send(&draft()).await.expect_err("the cap is spent");
+        assert!(
+            matches!(second, CoreError::RateLimited { .. }),
+            "a message that may have been delivered counts, got {second:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stall_after_the_body_uses_a_slot_of_the_hourly_cap() {
+        let deadline = Some(std::time::Duration::from_secs(10));
+        let (capture, session) = capped_session_with(Fault::StallAfterData, deadline).await;
+        let first_draft = draft();
+        let send = session.send(&first_draft);
+        let freeze = async {
+            capture.until_stalled().await;
+            tokio::time::pause();
+        };
+        let (first, ()) = tokio::join!(send, freeze);
+        let first = first.expect_err("the server took the body and went quiet");
         assert!(matches!(first, CoreError::SendUnconfirmed), "got {first:?}");
         let second = session.send(&draft()).await.expect_err("the cap is spent");
         assert!(

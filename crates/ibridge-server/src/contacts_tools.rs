@@ -4,8 +4,8 @@
 
 use ibridge_core::{
     CalendarProvider, Contact, ContactDraft, ContactList, ContactQuery, ContactUpdate,
-    ContactsProvider, CoreError, ETag, GroupChange, LabeledValue, RemindersProvider, ResourcePath,
-    encode_resource,
+    ContactsProvider, CoreError, Created, ETag, GroupChange, LabeledValue, RemindersProvider,
+    ResourcePath, encode_resource,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ErrorData};
@@ -57,7 +57,7 @@ impl ContactsProvider for NoContacts {
     async fn get(&self, _path: &ResourcePath) -> Result<Contact, CoreError> {
         off()
     }
-    async fn create(&self, _draft: &ContactDraft) -> Result<ResourcePath, CoreError> {
+    async fn create(&self, _draft: &ContactDraft) -> Result<Created, CoreError> {
         off()
     }
     async fn update(
@@ -190,11 +190,11 @@ where
             phones: params.phones,
         };
         let _permit = self.permit().await?;
-        let path = try_contacts!(self.contacts.create(&draft).await);
+        let created = try_contacts!(self.contacts.create(&draft).await);
         respond(
             &WriteOut {
-                id: encode_resource(&path),
-                etag: None,
+                id: encode_resource(&created.path),
+                etag: Some(created.etag.as_str().to_owned()),
             },
             "contact created".to_owned(),
         )

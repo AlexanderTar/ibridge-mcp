@@ -4,17 +4,14 @@
 
 use std::fmt::Write as _;
 
-use ibridge_core::{ContactDraft, ContactUpdate, CoreError, ETag, ResourcePath};
+use ibridge_core::{ContactDraft, ContactUpdate, CoreError, Created, ETag, ResourcePath};
 
 use crate::CardDavProvider;
 use crate::books::{VCARD_TYPE, protocol};
 use crate::vcard;
 
 impl CardDavProvider {
-    pub(crate) async fn create_contact(
-        &self,
-        draft: &ContactDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    pub(crate) async fn create_contact(&self, draft: &ContactDraft) -> Result<Created, CoreError> {
         let home = self.home().await?;
         // iCloud has one address book; any other account gets its first.
         let book = self
@@ -29,10 +26,11 @@ impl CardDavProvider {
             format!("{}/{uid}.vcf", book.as_str().trim_end_matches('/')).as_str(),
         )
         .map_err(|_| protocol())?;
-        self.client
+        let etag = self
+            .client
             .put_new(&home.url_of(path.as_str()), &text, VCARD_TYPE)
             .await?;
-        Ok(path)
+        Ok(Created { path, etag })
     }
 
     pub(crate) async fn update_contact(
@@ -208,7 +206,8 @@ mod tests {
         let path = provider
             .create(&draft("Grace Hopper", &["grace@example.com"], &[]))
             .await
-            .expect("create");
+            .expect("create")
+            .path;
         assert!(
             path.as_str().starts_with("card/") && path.as_str().rsplit('.').next() == Some("vcf"),
             "{path:?}"
@@ -226,6 +225,31 @@ mod tests {
             stored.starts_with("BEGIN:VCARD\r\nVERSION:3.0\r\n"),
             "{stored:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_created_contact_can_be_changed_with_the_etag_create_returned() {
+        let (fake, provider) = setup().await;
+        fake.put_answers_without_etag();
+        let created = provider
+            .create(&draft("Grace Hopper", &["grace@example.com"], &[]))
+            .await
+            .expect("create when the PUT reply has no ETag");
+        let renamed = ContactUpdate {
+            full_name: Some("Grace Murray Hopper".to_owned()),
+            ..ContactUpdate::default()
+        };
+        provider
+            .update(&created.path, &created.etag, &renamed)
+            .await
+            .expect("the etag create returned is the stored one, so the update matches");
+        let (_, file) = created
+            .path
+            .as_str()
+            .split_once('/')
+            .expect("book and file");
+        let stored = fake.body("card", file).expect("stored");
+        assert!(stored.contains("FN:Grace Murray Hopper\r\n"), "{stored:?}");
     }
 
     #[tokio::test]

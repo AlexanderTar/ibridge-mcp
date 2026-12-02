@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ibridge_core::{
     AppleId, Contact, ContactDraft, ContactList, ContactQuery, ContactUpdate, ContactsProvider,
-    CoreError, Draft, ETag, FlagChange, GroupChange, GroupRef, LabeledValue, MailSearch, Mailbox,
-    MessageId, ResourcePath, decode_resource, encode_resource,
+    CoreError, Created, Draft, ETag, FlagChange, GroupChange, GroupRef, LabeledValue, MailSearch,
+    Mailbox, MessageId, ResourcePath, decode_resource, encode_resource,
 };
 use ibridge_server::{
     AccountSnapshot, IbridgeServer, MailApi, MailBody, MailDest, MailHitPage, MailPart, SentMail,
@@ -153,7 +153,7 @@ impl ContactsProvider for Fake {
             .ok_or(CoreError::NotFound)
     }
 
-    async fn create(&self, draft: &ContactDraft) -> Result<ResourcePath, CoreError> {
+    async fn create(&self, draft: &ContactDraft) -> Result<Created, CoreError> {
         let created = path("card/new.vcf");
         self.lock().push(Contact {
             path: created.clone(),
@@ -166,7 +166,10 @@ impl ContactsProvider for Fake {
             is_group: false,
             groups: Vec::new(),
         });
-        Ok(created)
+        Ok(Created {
+            path: created,
+            etag: etag(1),
+        })
     }
 
     async fn update(
@@ -507,6 +510,11 @@ async fn create_then_update_keeps_what_is_omitted() {
     assert_eq!(
         decode_resource(structured(&created)["id"].as_str().expect("id")).expect("id"),
         path("card/new.vcf")
+    );
+    assert_eq!(
+        structured(&created)["etag"],
+        "\"v1\"",
+        "the create answer carries the etag an update or delete needs"
     );
 
     let id = id_of("card/ada.vcf");

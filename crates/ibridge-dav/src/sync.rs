@@ -101,7 +101,7 @@ pub(crate) async fn put_new(
     let http_request = request
         .prepare_request(base)
         .map_err(|_| DavError::Protocol)?;
-    finish_put(transport, credentials, http_request, &request).await
+    finish_put(transport, credentials, resource_url, http_request, &request).await
 }
 
 /// Replace a resource. Sends `If-Match` with `etag`.
@@ -122,7 +122,7 @@ pub(crate) async fn put_if_match(
     let http_request = request
         .prepare_request(base)
         .map_err(|_| DavError::Protocol)?;
-    finish_put(transport, credentials, http_request, &request).await
+    finish_put(transport, credentials, resource_url, http_request, &request).await
 }
 
 /// Delete a resource. Sends `If-Match` with `etag`.
@@ -151,9 +151,12 @@ pub(crate) async fn delete_if_match(
     }
 }
 
+/// Reads the answer to a `PUT`. iCloud may leave out the `ETag` header, and the caller needs
+/// it to update or delete what it just wrote, so a missing one is read back from the server.
 async fn finish_put(
     transport: &impl Transport,
     credentials: &impl CredentialSource,
+    resource_url: &str,
     http_request: http::Request<String>,
     request: &impl DavRequest<
         Response = libdav::dav::PutResourceResponse,
@@ -163,11 +166,10 @@ async fn finish_put(
     let exchange = execute(transport, credentials, http_request).await?;
     let parts = parts_of(&exchange)?;
     match request.parse_response(&parts, &exchange.body) {
-        Ok(response) => response
-            .etag
-            .as_deref()
-            .ok_or(DavError::Protocol)
-            .and_then(|etag| ETag::try_from(etag).map_err(|_| DavError::Protocol)),
+        Ok(response) => match response.etag.as_deref() {
+            Some(etag) => ETag::try_from(etag).map_err(|_| DavError::Protocol),
+            None => read_etag(transport, credentials, resource_url).await,
+        },
         Err(libdav::dav::PutResourceParseError::BadStatusCode(status))
             if status == StatusCode::PRECONDITION_FAILED =>
         {
@@ -175,6 +177,29 @@ async fn finish_put(
         }
         Err(_) => Err(DavError::Protocol),
     }
+}
+
+/// The current `ETag` of a resource, from a `GET`.
+async fn read_etag(
+    transport: &impl Transport,
+    credentials: &impl CredentialSource,
+    resource_url: &str,
+) -> Result<ETag, DavError> {
+    let request = http::Request::builder()
+        .method(http::Method::GET)
+        .uri(resource_url)
+        .body(String::new())
+        .map_err(|_| DavError::Protocol)?;
+    let exchange = execute(transport, credentials, request).await?;
+    if !exchange.status.is_success() {
+        return Err(DavError::Protocol);
+    }
+    exchange
+        .headers
+        .get(http::header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| ETag::try_from(value).ok())
+        .ok_or(DavError::Protocol)
 }
 
 fn report_from_body(body: &[u8]) -> Result<SyncReport, DavError> {

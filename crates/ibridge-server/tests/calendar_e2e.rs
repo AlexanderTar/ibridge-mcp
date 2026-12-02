@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ibridge_core::{
-    AppleId, Calendar, CalendarProvider, CompletedFilter, CoreError, Draft, ETag, Event,
+    AppleId, Calendar, CalendarProvider, CompletedFilter, CoreError, Created, Draft, ETag, Event,
     EventDraft, EventList, EventQuery, FlagChange, MailSearch, Mailbox, MessageId, Reminder,
     ReminderDraft, ReminderList, ReminderPage, RemindersProvider, ResourcePath, SkipReason,
     Skipped, UPGRADED_LISTS_NOTE, UpdateScope, decode_resource,
@@ -203,7 +203,7 @@ impl CalendarProvider for Fake {
         &self,
         calendar: &ResourcePath,
         draft: &EventDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    ) -> Result<Created, CoreError> {
         locked(&self.creates).push(draft.clone());
         let guests = draft.attendees.clone().unwrap_or_default();
         if guests.iter().any(|guest| guest == BAD_GUEST) {
@@ -231,7 +231,10 @@ impl CalendarProvider for Fake {
             attendees: guests,
             alarms: Vec::new(),
         });
-        Ok(created)
+        Ok(Created {
+            path: created,
+            etag: etag(1),
+        })
     }
 
     async fn update_event(
@@ -321,7 +324,7 @@ impl RemindersProvider for Fake {
         &self,
         list: &ResourcePath,
         draft: &ReminderDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    ) -> Result<Created, CoreError> {
         let mut reminders = locked(&self.reminders);
         let created = path(&format!("{}new-{}.ics", list.as_str(), reminders.len()));
         reminders.push(Reminder {
@@ -333,7 +336,10 @@ impl RemindersProvider for Fake {
             priority: draft.priority,
             completed: draft.completed,
         });
-        Ok(created)
+        Ok(Created {
+            path: created,
+            etag: etag(1),
+        })
     }
 
     async fn update(
@@ -764,6 +770,11 @@ async fn e2e_create_then_list_event() {
             .as_str(),
         "work/new-0.ics"
     );
+    assert_eq!(
+        structured(&created)["etag"],
+        "\"v1\"",
+        "the create answer carries the etag an update or delete needs"
+    );
 
     let listed = call(
         &client,
@@ -793,6 +804,22 @@ async fn e2e_create_then_list_event() {
         .await
         .expect_err("a malformed id is invalid params, not a lookup");
     assert!(rejected.to_string().contains("invalid id"), "{rejected}");
+}
+
+#[tokio::test]
+async fn a_created_reminder_answers_with_the_etag_to_change_it_with() {
+    let client = connect(
+        IbridgeServer::read_write(account(), Arc::new(NoMail))
+            .with_calendar(Arc::new(Fake::default())),
+    )
+    .await;
+    let created = call(
+        &client,
+        "reminders_create",
+        serde_json::json!({ "list": ibridge_core::encode_resource(&path("tasks/")), "title": "Buy milk" }),
+    )
+    .await;
+    assert_eq!(structured(&created)["etag"], "\"v1\"");
 }
 
 #[tokio::test]

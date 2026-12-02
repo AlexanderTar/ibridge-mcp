@@ -206,6 +206,15 @@ impl fmt::Display for ResourcePath {
     }
 }
 
+/// A resource a write just created: where it lives and the `ETag` to update or delete it with.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Created {
+    /// Path of the new resource.
+    pub path: ResourcePath,
+    /// `ETag` of the new resource.
+    pub etag: ETag,
+}
+
 /// An HTTP `ETag` for a conditional DAV write.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct ETag(String);

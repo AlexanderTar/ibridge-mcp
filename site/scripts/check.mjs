@@ -42,11 +42,20 @@ function assertCurly(name, html) {
 const CONNECTOR = "https://mcp.ibridge.fyi/mcp";
 const GITHUB = "https://github.com/AlexanderTar/ibridge-mcp";
 const ACCOUNT = "https://mcp.ibridge.fyi/account";
+const CRATES = "https://crates.io/crates/ibridge";
+// The registry's HTML home page, filtered to this server (the /v0 API URLs return raw JSON, not a page).
+const REGISTRY = "https://registry.modelcontextprotocol.io/?q=io.github.AlexanderTar/ibridge";
+const LICENSE_URL = "https://www.apache.org/licenses/LICENSE-2.0";
+const GLAMA = "https://glama.ai/mcp/servers/AlexanderTar/ibridge-mcp";
 // Links to other sites. Privacy and Terms are pages of this site (/privacy, /terms), not links to mcp.ibridge.fyi.
 const ALLOWED_EXTERNAL = new Set([
   CONNECTOR, ACCOUNT, GITHUB,
   `${GITHUB}/blob/main/docs/security-model.md`,
   "https://support.apple.com/102654",
+  "https://schema.org", // the JSON-LD @context: a vocabulary name, never fetched
+  // The "Listed on" row: each URL was fetched and resolves (crates.io API, registry search page, Glama page) on 2026-11-27.
+  CRATES, REGISTRY, GLAMA,
+  LICENSE_URL, // JSON-LD license, the full Apache-2.0 text
 ]);
 const LOCAL_PAGES = ["/privacy", "/terms"];
 // A local href names a shipped file, the way GitHub Pages serves it (/privacy serves privacy.html).
@@ -170,6 +179,43 @@ function checkPage() {
 
 checkPage();
 
+// ---------- GEO I1 unit 1: JSON-LD on the homepage ----------
+// The block is data (type application/ld+json), so the CSP keeps script-src 'self'; the rendered pass below records no violation for it.
+const SITE_URL = "https://ibridge.fyi";
+const SCHEMA_ORG = "https://schema.org";
+function checkJsonLd() {
+  const html = read(join(PUBLIC, "index.html"));
+  const blocks = [...html.matchAll(/<script\b[^>]*\btype="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+  assert(blocks.length === 1, `index.html: expected exactly one JSON-LD block, found ${blocks.length}`);
+  let data;
+  try { data = JSON.parse(blocks[0] ?? ""); } catch (e) { return fail(`index.html: JSON-LD is not valid JSON (${e.message})`); }
+  assert(data["@context"] === SCHEMA_ORG, `JSON-LD @context must be ${SCHEMA_ORG}`);
+  const graph = data["@graph"] ?? [];
+  const app = graph.find((n) => n["@type"] === "SoftwareApplication");
+  const source = graph.find((n) => n["@type"] === "SoftwareSourceCode");
+  if (!app) return fail("JSON-LD: SoftwareApplication node missing");
+  assert(app["@id"] === `${SITE_URL}/#software` && app.name === "iBridge" && app.url === `${SITE_URL}/`, "JSON-LD: SoftwareApplication @id, name and url");
+  assert(app.description === "iBridge lets Claude and other AI assistants read and manage your iCloud Mail, Calendar and Contacts.", "JSON-LD: description must equal the page description");
+  assert(app.applicationCategory === "UtilitiesApplication" && app.operatingSystem === "Any", "JSON-LD: applicationCategory UtilitiesApplication and operatingSystem Any");
+  assert(app.license === LICENSE_URL, "JSON-LD: license must be the Apache-2.0 license URL, as the page says Apache-2.0");
+  // Offers: prices equal the visible prices. Monthly and yearly come from the pricing card, free from the open-source card.
+  const visible = visibleText(html);
+  const shown = Object.fromEntries([...visible.matchAll(/US\$(\d+\.\d{2})\/(month|year)/g)].map((m) => [m[2], m[1]]));
+  assert(shown.month === "1.99" && shown.year === "19.99", `visible prices changed: ${JSON.stringify(shown)}`);
+  assert(/Open source Free /.test(visible), "visible text must show the open-source card as Free");
+  const offers = app.offers ?? [];
+  assert(offers.length === 3 && offers.every((o) => o["@type"] === "Offer" && o.priceCurrency === "USD"), "JSON-LD: three Offers in USD");
+  const byName = Object.fromEntries(offers.map((o) => [o.name, o]));
+  assert(byName["Monthly"]?.price === shown.month, `JSON-LD: Monthly price must equal the visible US$${shown.month}`);
+  assert(byName["Yearly"]?.price === shown.year, `JSON-LD: Yearly price must equal the visible US$${shown.year}`);
+  assert(byName["Self-hosted"]?.price === "0", "JSON-LD: Self-hosted price must be 0, matching the visible Free");
+  assert(offers.every((o) => o.url === `${SITE_URL}/#pricing`), "JSON-LD: every Offer links to the pricing section");
+  assert(source?.["@id"] === `${SITE_URL}/#source` && source.codeRepository === GITHUB && source.programmingLanguage === "Rust" && source.license === LICENSE_URL && source.targetProduct?.["@id"] === app["@id"],
+    "JSON-LD: SoftwareSourceCode must name the repository, Rust, the Apache-2.0 license URL and point at the application");
+}
+
+checkJsonLd();
+
 // ---------- Round 2: /privacy and /terms are pages of this site ----------
 // Text is the hosted iBridge instance's policy with billing and Sign in with Apple on (crates/ibridge-hosted/templates).
 const CONTACT = "taraymovich@gmail.com";
@@ -216,8 +262,104 @@ function checkLegal() {
 
 checkLegal();
 
+const metaContent = (html, attr, name) => (html.match(new RegExp(`<meta\\b[^>]*\\b${attr}="${name}"[^>]*\\bcontent="([^"]*)"`, "i")) || [])[1] ?? "";
+
+// ---------- GEO I1 unit 2: Open Graph tags and the effective date on /privacy and /terms ----------
+// Effective is the date of the last change to the legal text: a72dc5f (2026-11-18) dropped the risk sections and domain names;
+// later commits touched only the repo links and the meta CSP. Update both fields whenever the policy or terms wording changes.
+const EFFECTIVE = { iso: "2026-11-18", shown: "18 November 2026" };
+const LEGAL_META = {
+  privacy: { title: "Privacy policy · iBridge", description: "How iBridge handles your data: what it stores, what it can and cannot see, and how to delete it." },
+  terms: { title: "Terms of use · iBridge", description: "The terms for using iBridge: your account, subscription and payment, fair use and what iBridge does not promise." },
+};
+function checkLegalMeta() {
+  for (const [name, want] of Object.entries(LEGAL_META)) {
+    const html = read(join(PUBLIC, `${name}.html`));
+    const url = `${SITE_URL}/${name}`;
+    const og = (prop) => metaContent(html, "property", prop);
+    assert((html.match(/<title>([^<]*)<\/title>/) || [])[1] === want.title, `${name}: title must be "${want.title}"`);
+    assert(metaContent(html, "name", "description") === want.description, `${name}: meta description`);
+    assert((html.match(/<link\b[^>]*rel="canonical"[^>]*href="([^"]*)"/) || [])[1] === url, `${name}: canonical must be ${url}`);
+    assert(og("og:type") === "website" && og("og:site_name") === "iBridge", `${name}: og:type website and og:site_name iBridge`);
+    assert(og("og:url") === url, `${name}: og:url must be ${url}`);
+    assert(og("og:title") === want.title, `${name}: og:title must equal the title`);
+    assert(og("og:description") === want.description, `${name}: og:description must equal the description`);
+    assert(og("og:image") === `${SITE_URL}/og.png` && og("og:image:width") === "1200" && og("og:image:height") === "630", `${name}: og:image, width and height`);
+    assert(/iBridge/.test(og("og:image:alt")), `${name}: og:image:alt must name iBridge`);
+    assert(metaContent(html, "name", "twitter:card") === "summary_large_image", `${name}: twitter:card`);
+    assert(metaContent(html, "name", "twitter:title") === want.title && metaContent(html, "name", "twitter:description") === want.description, `${name}: twitter:title and twitter:description`);
+    assert(metaContent(html, "name", "twitter:image") === `${SITE_URL}/og.png`, `${name}: twitter:image`);
+    // The visible date sits in the page head, under the heading, as a <time> element.
+    const head = (html.match(/<header\b[^>]*class="[^"]*legal-head[^"]*"[\s\S]*?<\/header>/) || [""])[0];
+    assert(new RegExp(`<time datetime="${EFFECTIVE.iso}">${EFFECTIVE.shown}</time>`).test(head), `${name}: the page head must show <time datetime="${EFFECTIVE.iso}">${EFFECTIVE.shown}</time>`);
+    assert(visibleText(head).includes(`Effective ${EFFECTIVE.shown}`), `${name}: the visible text must read "Effective ${EFFECTIVE.shown}"`);
+  }
+}
+
+checkLegalMeta();
+
+// ---------- GEO I1 unit 3: robots.txt, sitemap.xml, llms.txt and the "Listed on" row ----------
+const DESCRIPTION = "iBridge lets Claude and other AI assistants read and manage your iCloud Mail, Calendar and Contacts.";
+const SITEMAP_URLS = [`${SITE_URL}/`, `${SITE_URL}/privacy`, `${SITE_URL}/terms`];
+const LISTED_ON = [["crates.io", CRATES], ["MCP Registry", REGISTRY], ["Glama", GLAMA]];
+// Crawl files are not HTML, so the scan above misses them: every URL in them is this site's own or allow-listed.
+function assertUrlsKnown(name, text) {
+  for (const [url] of text.matchAll(/https?:\/\/[^\s"'<>)\\]+/g)) {
+    if (url.startsWith(`${SITE_URL}/`)) assert(resolvesLocally(url.slice(SITE_URL.length + 1) || "index.html"), `${name}: ${url} names no shipped file`);
+    else assert(ALLOWED_EXTERNAL.has(url) || url === "http://www.sitemaps.org/schemas/sitemap/0.9", `${name}: unapproved URL ${url}`);
+  }
+}
+function checkCrawlFiles() {
+  const robots = read(join(PUBLIC, "robots.txt"));
+  assert(robots !== "", "site/public/robots.txt is missing");
+  const lines = robots.split("\n").map((l) => l.trim()).filter(Boolean);
+  assert(lines.includes("User-agent: *") && lines.includes("Allow: /"), "robots.txt: one wildcard group that allows everything");
+  assert(!lines.some((l) => /^Disallow:\s*\S/.test(l)), "robots.txt: nothing is disallowed");
+  assert(lines.filter((l) => /^User-agent:/i.test(l)).length === 1, "robots.txt: a single User-agent group, no named crawler lists");
+  assert(lines.includes(`Sitemap: ${SITE_URL}/sitemap.xml`), "robots.txt: must point at the sitemap");
+
+  const sitemap = read(join(PUBLIC, "sitemap.xml"));
+  assert(sitemap.includes('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'), "sitemap.xml: missing or wrong urlset");
+  const locs = [...sitemap.matchAll(/<loc>([^<]*)<\/loc>/g)].map((m) => m[1]);
+  assert(JSON.stringify(locs) === JSON.stringify(SITEMAP_URLS), `sitemap.xml: urls must be exactly ${SITEMAP_URLS.join(", ")} (found ${locs.join(", ") || "none"})`);
+  assertUrlsKnown("sitemap.xml", sitemap);
+
+  const llms = read(join(PUBLIC, "llms.txt"));
+  assert(llms !== "", "site/public/llms.txt is missing");
+  assert(llms.startsWith("# iBridge\n\n> "), "llms.txt: must start with an H1 and a blockquote summary (llmstxt.org)");
+  assert(llms.includes(`> ${DESCRIPTION}`), "llms.txt: the summary must be the page description");
+  for (const want of [`[Home](${SITE_URL}/)`, `[Privacy policy](${SITE_URL}/privacy)`, `[Terms of use](${SITE_URL}/terms)`, `[Source code](${GITHUB})`, `[Connector](${CONNECTOR})`, `[crates.io](${CRATES})`]) {
+    assert(llms.includes(want), `llms.txt: missing link ${want}`);
+  }
+  assert(!/reminders?|chatgpt|\bhosted\b/i.test(llms), "llms.txt: banned wording");
+  // Prices in llms.txt must be the prices the homepage shows, so a price change cannot leave it stale.
+  const llmsPrices = Object.fromEntries([...llms.matchAll(/US\$(\d+\.\d{2})\/(month|year)/g)].map((m) => [m[2], m[1]]));
+  const pagePrices = Object.fromEntries([...visibleText(read(join(PUBLIC, "index.html"))).matchAll(/US\$(\d+\.\d{2})\/(month|year)/g)].map((m) => [m[2], m[1]]));
+  assert(llmsPrices.month === pagePrices.month && llmsPrices.year === pagePrices.year, `llms.txt prices ${JSON.stringify(llmsPrices)} must equal the visible prices ${JSON.stringify(pagePrices)}`);
+  // llms.txt says running it yourself is free: the homepage must show a Free self-host card, or the claim is stale.
+  const homeText = visibleText(read(join(PUBLIC, "index.html")));
+  const freeCard = (read(join(PUBLIC, "index.html")).match(/<div class="price-card" id="free">[\s\S]*?<\/div>/) || [""])[0];
+  assert(/running it yourself is free/i.test(llms), "llms.txt: must say running it yourself is free");
+  assert(/\sFree\s/.test(` ${visibleText(freeCard)} `) && /Running it yourself is free/.test(homeText), "llms.txt says running it yourself is free, but the homepage shows no Free card for it");
+  assertUrlsKnown("llms.txt", llms);
+
+  // The "Listed on" row: the footer of the homepage, three links to other sites.
+  const footer = (read(join(PUBLIC, "index.html")).match(/<footer\b[\s\S]*?<\/footer>/) || [""])[0];
+  const row = (footer.match(/<[a-z]+\b[^>]*class="listed-on"[^>]*>[\s\S]*?<\/ul>/) || [""])[0];
+  assert(row !== "", "homepage footer: missing the .listed-on row");
+  assert(visibleText(row).startsWith("Listed on "), 'the row must be labelled "Listed on"');
+  const links = [...row.matchAll(/<a\b[^>]*>[^<]*<\/a>/g)].map((m) => m[0]);
+  assert(links.length === 3, `the row must hold three links (found ${links.length})`);
+  for (const [label, url] of LISTED_ON) {
+    const tag = links.find((l) => l.includes(`href="${url}"`)) ?? "";
+    assert(tag.endsWith(`>${label}</a>`), `the row must link ${label} to ${url}`);
+    assert(/target="_blank"/.test(tag) && /rel="noopener noreferrer"/.test(tag), `${label}: target="_blank" rel="noopener noreferrer" required`);
+  }
+}
+
+checkCrawlFiles();
+
 // ---------- Unit 2: icons and metadata ----------
-const SITE_URL = "https://ibridge.fyi";
 function pngSize(file) {
   const b = existsSync(file) ? readFileSync(file) : Buffer.alloc(0);
   const ok = b.length > 24 && b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
@@ -263,7 +405,6 @@ checkIcons();
 // GitHub Pages sends no custom headers, so the Content-Security-Policy travels in a <meta> tag on every page.
 // A meta CSP ignores frame-ancestors, report-uri and sandbox; those are left out.
 const PAGES = ["index", "privacy", "terms", "404"];
-const metaContent = (html, attr, name) => (html.match(new RegExp(`<meta\\b[^>]*\\b${attr}="${name}"[^>]*\\bcontent="([^"]*)"`, "i")) || [])[1] ?? "";
 const cspOf = (html) => (html.match(/<meta\b[^>]*http-equiv="Content-Security-Policy"[^>]*\bcontent="([^"]*)"/i) || [])[1] ?? "";
 
 function checkPagesConfig() {
@@ -275,6 +416,12 @@ function checkPagesConfig() {
     for (const want of ["actions/configure-pages", "actions/upload-pages-artifact", "actions/deploy-pages", "site/public", "node site/scripts/check.mjs", "pages: write", "id-token: write"]) {
       assert(workflow.includes(want), `pages.yml must contain ${want}`);
     }
+    // After a successful deploy the Cloudflare cache for ibridge.fyi is purged; the purge script's own tests run in the check job.
+    const deployAt = workflow.indexOf("actions/deploy-pages");
+    const purgeAt = workflow.indexOf("node site/scripts/purge-cloudflare.mjs");
+    assert(purgeAt !== -1 && purgeAt > deployAt, "pages.yml: a step running node site/scripts/purge-cloudflare.mjs must follow actions/deploy-pages");
+    assert(/CLOUDFLARE_API_TOKEN:\s*\$\{\{\s*secrets\.CLOUDFLARE_API_TOKEN\s*\}\}/.test(workflow), "pages.yml: the purge step must read the CLOUDFLARE_API_TOKEN repo secret through env");
+    assert(workflow.indexOf("node --test site/scripts/purge-cloudflare.test.mjs") !== -1 && workflow.indexOf("node --test site/scripts/purge-cloudflare.test.mjs") < workflow.indexOf("deploy:"), "pages.yml: the check job must run node --test site/scripts/purge-cloudflare.test.mjs");
   }
   const policies = new Set();
   for (const name of PAGES) {
@@ -299,7 +446,7 @@ function checkPagesConfig() {
 }
 
 const notFoundPage = () => read(join(PUBLIC, "404.html")) || "Not found";
-const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json", ".txt": "text/plain; charset=utf-8", ".xml": "application/xml" };
 // Serves site/public the way GitHub Pages does: no custom headers, /privacy serves privacy.html, 404.html (status 404) for unknown paths.
 function serve() {
   const server = createServer((req, res) => {
@@ -329,6 +476,10 @@ async function checkRendered() {
   // Pages behaviour: extension-less paths resolve to .html, unknown paths get 404.html with status 404.
   for (const [path, status] of [["/privacy", 200], ["/terms", 200], ["/does-not-exist", 404], ["/a/b/c", 404]]) {
     assert((await fetch(origin + path)).status === status, `${path} must answer ${status}`);
+  }
+  for (const [path, type, start] of [["/robots.txt", "text/plain", "User-agent: *"], ["/sitemap.xml", "application/xml", "<?xml"], ["/llms.txt", "text/plain", "# iBridge"]]) {
+    const res = await fetch(origin + path);
+    assert(res.status === 200 && res.headers.get("content-type").startsWith(type) && (await res.text()).startsWith(start), `${path} must answer 200 as ${type} and start with ${start}`);
   }
   await checkOgTile(browser, origin);
   const viewports = [
@@ -361,6 +512,20 @@ async function checkRendered() {
           const result = await page.evaluate(() => axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] } }));
           for (const v of result.violations) fail(`${where}: axe ${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 100)}`);
           for (const v of await page.evaluate(() => window.__csp)) problems.push(`CSP violation: ${v}`);
+          if (label === "home") {
+            // The "Listed on" label reads as a caption: the tertiary text colour, not the link colour of the three links after it.
+            const colours = await page.evaluate(() => {
+              const row = document.querySelector("footer .listed-on");
+              const labelEl = [...row.querySelectorAll("*")].find((e) => e.children.length === 0 && e.textContent.trim() === "Listed on");
+              const probe = Object.assign(document.createElement("i"), { style: "color: var(--color-text-tertiary)" });
+              document.body.append(probe);
+              const tertiary = getComputedStyle(probe).color;
+              probe.remove();
+              return { label: labelEl && getComputedStyle(labelEl).color, link: getComputedStyle(row.querySelector("a")).color, tertiary };
+            });
+            if (colours.label !== colours.tertiary) problems.push(`the "Listed on" label is ${colours.label}, not the tertiary text colour ${colours.tertiary}`);
+            if (colours.label === colours.link) problems.push(`the "Listed on" label has the link colour ${colours.link}, so it reads as a fourth link`);
+          }
           for (const p of problems) fail(`${where}: ${p}`);
           if (label === "home" && viewport.width === 1440 && scheme === "light") await checkCopyButtons(page, browser, origin);
           await page.close();

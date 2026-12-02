@@ -76,6 +76,11 @@ pub enum CoreError {
     /// refused it. Nothing was sent, so a retry cannot send it twice.
     #[error("message not sent")]
     SendNotSent,
+    /// The mail server cannot take this message as written: it lacks an extension the
+    /// message needs (`SMTPUTF8` for a non-ASCII address, `8BITMIME` for 8-bit text). Nothing
+    /// was sent, and sending the same message again fails the same way.
+    #[error("message not accepted by the server")]
+    SendUnsupported,
     /// The connection dropped after the message body went out and before the server
     /// answered. The message may have been delivered, so a retry could send it twice.
     #[error("send unconfirmed")]
@@ -112,6 +117,7 @@ impl CoreError {
             Self::Forbidden => "forbidden",
             Self::RateLimited { .. } => "rate_limited",
             Self::SendNotSent => "send_not_sent",
+            Self::SendUnsupported => "send_unsupported",
             Self::SendUnconfirmed => "send_unconfirmed",
             Self::Unsupported(_) => "unsupported",
             Self::HostNotAllowed => "host_not_allowed",

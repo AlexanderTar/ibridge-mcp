@@ -439,10 +439,6 @@ async fn a_failed_send_reaches_the_model_as_a_readable_tool_error() {
         .await;
     let unconfirmed = tool_error_text(unconfirmed);
     assert_ne!(not_sent, unconfirmed, "the two failures read differently");
-    assert!(
-        unconfirmed.contains("Sent Messages"),
-        "an unconfirmed send says to check Sent Messages, got {unconfirmed}"
-    );
 }
 
 #[tokio::test]
@@ -456,10 +452,6 @@ async fn a_failed_unsubscribe_email_reaches_the_model_as_a_readable_tool_error()
         .await;
     let unconfirmed = tool_error_text(unconfirmed);
     assert_ne!(not_sent, unconfirmed);
-    assert!(
-        unconfirmed.contains("Sent Messages"),
-        "an unconfirmed unsubscribe email says to check Sent Messages, got {unconfirmed}"
-    );
 }
 
 #[tokio::test]

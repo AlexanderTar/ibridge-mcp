@@ -115,7 +115,7 @@ ibridge admin smtp-check                  # should print "ok: smtp.mail.me.com:5
 | `starttls_unsupported`, `starttls` | The server did not offer, or refused, STARTTLS. |
 | `tls` | The handshake failed: the certificate was not trusted or was for another host. |
 
-Make this check part of every deploy: a deploy check that only signs in and reads mail never touches SMTP. When it fails, move to a host that allows outbound 587 or a plan that does. When a send fails in a client, the tool error says whether the message was not sent (safe to try again) or unconfirmed (check before sending again), and the server logs one `tool call failed` line with the tool and the failure kind, for example `send_not_sent`.
+Make this check part of every deploy: a deploy check that only signs in and reads mail never touches SMTP. When it fails, move to a host that allows outbound 587 or a plan that does. When a send fails in a client, the tool error says whether the message was not sent (a retry cannot send it twice), could not be taken by the server as written (do not retry), or unconfirmed (check before sending again; it still counts against the hourly send cap), and the server logs one `tool call failed` line with the tool and the failure kind, for example `send_not_sent`.
 
 ## Suspend or delete an account
 

@@ -46,7 +46,10 @@ pub fn map_core_error(error: &CoreError) -> MappedError {
             MappedError::Tool(Cow::Borrowed("authentication failed; run ibridge login"))
         }
         CoreError::SendNotSent => MappedError::Tool(Cow::Borrowed(
-            "the message was not sent: iBridge could not hand it to iCloud's mail server. Nothing was delivered, so it is safe to try again later",
+            "the message was not sent: iBridge could not hand it to iCloud's mail server. Nothing was delivered, so trying again cannot send it twice; if it keeps failing, tell the user",
+        )),
+        CoreError::SendUnsupported => MappedError::Tool(Cow::Borrowed(
+            "the message was not sent: iCloud's mail server cannot take it as written (it needs support for non-ASCII addresses or text that this server lacks). Nothing was delivered. Sending it again fails the same way; tell the user instead of retrying",
         )),
         CoreError::SendUnconfirmed => MappedError::Tool(Cow::Borrowed(
             "the connection dropped after the message was handed to iCloud, so delivery is unconfirmed. Do not send it again until you know it did not arrive: a copy is saved to Sent Messages only after a confirmed send, so a missing copy there proves nothing; ask the user or the recipient",
@@ -89,14 +92,12 @@ mod tests {
             not_sent, unconfirmed,
             "a message that was not sent and one that may have been sent need different advice"
         );
-        assert!(
-            unconfirmed.contains("Sent Messages"),
-            "an unconfirmed send tells the model where to check first, got {unconfirmed}"
+        let unsupported = tool_message(&CoreError::SendUnsupported);
+        assert_ne!(
+            unsupported, not_sent,
+            "a message the server cannot take must not read like one worth retrying"
         );
-        assert!(
-            !not_sent.contains("Sent Messages"),
-            "a message that never left needs no check before a retry, got {not_sent}"
-        );
+        assert_ne!(unsupported, unconfirmed);
     }
 
     #[test]

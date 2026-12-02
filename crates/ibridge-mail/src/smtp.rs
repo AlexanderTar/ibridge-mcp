@@ -180,8 +180,9 @@ impl SmtpClient {
     ///
     /// Returns [`CoreError::Auth`] when the server rejects the password,
     /// [`CoreError::InvalidInput`] for an address the protocol cannot carry,
-    /// [`CoreError::SendNotSent`] for any other failure before the message body went
-    /// out (connect, greeting, STARTTLS, EHLO, a refused sender or recipient, the `DATA`
+    /// [`CoreError::SendUnsupported`] when the server lacks an extension the message needs
+    /// (`SMTPUTF8`, `8BITMIME`), [`CoreError::SendNotSent`] for any other failure before the
+    /// message body went out (connect, greeting, STARTTLS, EHLO, a refused sender or recipient, the `DATA`
     /// command) and for a refusal after it, and [`CoreError::SendUnconfirmed`] when the
     /// connection failed after the body went out and before the server answered.
     /// Protocol text from the server is not copied into the error.
@@ -294,7 +295,7 @@ async fn hand_over(
             .server_info()
             .supports_feature(Extension::SmtpUtfEight)
         {
-            return Err(CoreError::SendNotSent);
+            return Err(CoreError::SendUnsupported);
         }
         options.push(MailParameter::SmtpUtfEight);
     }
@@ -303,7 +304,7 @@ async fn hand_over(
             .server_info()
             .supports_feature(Extension::EightBitMime)
         {
-            return Err(CoreError::SendNotSent);
+            return Err(CoreError::SendUnsupported);
         }
         options.push(MailParameter::Body(MailBodyParameter::EightBitMime));
     }
@@ -472,6 +473,8 @@ pub(crate) mod tests {
         DropAfterData,
         /// Reads the whole message, then answers 554.
         RejectData,
+        /// Advertises neither `SMTPUTF8` nor `8BITMIME`.
+        AsciiOnly,
     }
 
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -603,11 +606,12 @@ pub(crate) mod tests {
                 break;
             };
             if starts_with_cmd(&line, "EHLO") || starts_with_cmd(&line, "HELO") {
-                write_line(
-                    &mut reader,
-                    "250-localhost\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n",
-                )
-                .await?;
+                let capabilities = if fault == Fault::AsciiOnly {
+                    "250-localhost\r\n250 AUTH PLAIN LOGIN\r\n"
+                } else {
+                    "250-localhost\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n"
+                };
+                write_line(&mut reader, capabilities).await?;
                 if fault == Fault::DropAfterEhlo {
                     break;
                 }
@@ -646,7 +650,7 @@ pub(crate) mod tests {
                 match fault {
                     Fault::DropAfterData => break,
                     Fault::RejectData => write_line(&mut reader, "554 rejected\r\n").await?,
-                    Fault::None | Fault::DropAfterEhlo => {
+                    Fault::None | Fault::DropAfterEhlo | Fault::AsciiOnly => {
                         write_line(&mut reader, "250 queued\r\n").await?;
                     }
                 }
@@ -1084,6 +1088,24 @@ pub(crate) mod tests {
         assert!(
             matches!(error, ibridge_core::CoreError::SendNotSent),
             "a 554 after the body is a definite refusal, got {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_without_smtputf8_is_told_apart_from_a_retryable_failure() {
+        let capture = SmtpCapture::start_faulty(Fault::AsciiOnly).await;
+        let client = SmtpClient::plain(credentials(), &capture.host, capture.port)
+            .expect("loopback host is allowed");
+        let mut mail = sample("ada@icloud.com");
+        mail.to = vec!["jörg@example.com".to_owned()];
+        let error = client
+            .send(&mail)
+            .await
+            .expect_err("the server cannot take a non-ASCII address");
+        assert_eq!(
+            error.kind(),
+            "send_unsupported",
+            "trying again cannot help, so it is not the retryable not-sent class, got {error:?}"
         );
     }
 

@@ -446,7 +446,7 @@ where
     /// and an MCP error when the part cannot be read.
     #[tool(
         title = "Get attachment",
-        description = "Fetches one attachment as text, or a binary one as base64 in pages of up to 16 KiB. While next_offset is set, call again with offset set to it; decode each page's bytes_base64 and join them in order to rebuild the file. The file name and text are as the sender wrote them.",
+        description = "Fetches one attachment. A PNG, JPEG, GIF or WebP image of at most 1 MiB (1,048,576 bytes) comes back as an image you can see, and a PDF of at most 1 MiB as an embedded document, in one call with offset 0; the structured content then holds only name, content_type and size. Any other binary file, a larger one, a call with an offset, or form \"bytes\" returns a page of up to 16 KiB as base64: in the text by default, or only in structured content bytes_base64 with form \"bytes\", which scripts use. While next_offset is set, call again with offset set to it; decode each page and join them in order to rebuild the file. A 20 MB file is 1,280 pages, about 21 minutes at 60 calls a minute; mail_save_attachment (local stdio) saves it in one call. Text is returned as text. The file name and text are as the sender wrote them.",
         annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
         output_schema = rmcp::handler::server::tool::schema_for_output::<AttachmentOut>(),
     )]

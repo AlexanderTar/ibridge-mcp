@@ -11,7 +11,7 @@
 @media (max-width: 860px) { .how { grid-template-columns: minmax(0, 1fr); } }
 .not-found { min-height: 100vh; display: grid; align-items: center; }
 .not-found .logo { margin-bottom: var(--space-7); }
-.standalone-link { display: inline-flex; align-items: center; min-height: 44px; } /* a link alone in its paragraph gets the 44px box, like the footer links */
+.standalone-link { display: inline-block; padding: 11px 0; } /* a link alone in its paragraph gets the 44px box, like the footer links */
 .faq-more { margin-top: var(--space-5); }
 .legal-head { padding: var(--space-8) 0 var(--space-6); }
 .legal-head .lede { margin-top: var(--space-4); }
@@ -31,5 +31,5 @@
 .facts dd { margin: 0; color: var(--color-text-secondary); max-width: 64ch; }
 .facts dd p + p { margin-top: var(--space-2); }
 .facts code { color: var(--color-text); overflow-wrap: anywhere; }
-.facts .flag { white-space: nowrap; } /* a flag stays whole: the browser would otherwise break --read-only after its hyphen */
+.facts .flag { white-space: nowrap; } /* a flag stays whole: the browser would otherwise break it after a hyphen */
 @media (max-width: 799px) { .facts > div { grid-template-columns: minmax(0, 1fr); } }

@@ -641,48 +641,53 @@ async function homeLayoutProblems(page, width) {
   return out;
 }
 
-// At 375px, with the browser's default font at 16px and at 32px (root font-size 100% and 200%): the standalone
-// "Read the security model." link is a 44px tap target that overlaps no other link, and the read-only command wraps only
-// at spaces (never inside a flag) without running past the content edge. Measured from laid-out boxes and line breaks.
+// On phone widths (320 to 430px), with the browser's default font at 16, 20, 24 and 32px (root font-size 100% to 200%):
+// the standalone "Read the security model." link is a 44px tap target that overlaps no other link, and the read-only
+// command wraps only at spaces (never inside a flag or a word) without running past the 16px content edge. Measured
+// from laid-out boxes and line breaks: the rendered lines, joined by single spaces, must give back the command.
 async function checkNarrowHome(browser, origin) {
+  const command = "ibridge serve --stdio --read-only";
   for (const scheme of ["light", "dark"]) {
-    for (const percent of [100, 200]) {
-      const where = `home ${scheme} 375px, ${percent * 0.16}px default font`;
-      const page = await browser.newPage();
-      await page.setViewport({ width: 375, height: 812, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
-      await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: scheme }]);
-      await page.goto(`${origin}/`, { waitUntil: "networkidle0" });
-      await page.evaluate((p) => { document.documentElement.style.fontSize = `${p}%`; }, percent);
-      const m = await page.evaluate(() => {
-        document.querySelectorAll("#faq details").forEach((d) => { d.open = true; });
-        const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
-        const link = [...document.querySelectorAll("#faq .answer a")].find((a) => a.textContent.includes("security model"));
-        const code = [...document.querySelectorAll("#facts code")].find((c) => c.textContent.includes("--read-only"));
-        // The text of each rendered line of the command, from where every character lands.
-        const lines = [];
-        const range = document.createRange();
-        let top = null;
-        const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
-        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-          for (let i = 0; i < n.length; i++) {
-            range.setStart(n, i); range.setEnd(n, i + 1);
-            const rect = range.getClientRects()[0];
-            if (!rect) continue;
-            if (top === null || Math.abs(rect.top - top) > 2) { lines.push(""); top = rect.top; }
-            lines[lines.length - 1] += n.data[i];
+    const page = await browser.newPage();
+    await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: scheme }]);
+    await page.setViewport({ width: 375, height: 812, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+    await page.goto(`${origin}/`, { waitUntil: "networkidle0" });
+    for (const percent of [100, 125, 150, 200]) {
+      for (const width of [320, 360, 375, 390, 414, 430]) {
+        const where = `home ${scheme} ${width}px, ${percent * 0.16}px default font`;
+        await page.setViewport({ width, height: 812, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+        await page.evaluate((p) => { document.documentElement.style.fontSize = `${p}%`; }, percent);
+        const m = await page.evaluate(() => {
+          document.querySelectorAll("#faq details").forEach((d) => { d.open = true; });
+          const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
+          const link = [...document.querySelectorAll("#faq .answer a")].find((a) => a.textContent.includes("security model"));
+          const code = [...document.querySelectorAll("#facts code")].find((c) => c.textContent.includes("--read-only"));
+          // The text of each rendered line of the command, from where every character lands.
+          const lines = [];
+          const range = document.createRange();
+          let top = null;
+          const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            for (let i = 0; i < n.length; i++) {
+              range.setStart(n, i); range.setEnd(n, i + 1);
+              const rect = range.getClientRects()[0];
+              if (!rect) continue;
+              if (top === null || Math.abs(rect.top - top) > 2) { lines.push(""); top = rect.top; }
+              lines[lines.length - 1] += n.data[i];
+            }
           }
-        }
-        const rest = [...document.querySelectorAll("#faq a, #faq summary")].filter((e) => e !== link).map(box);
-        return { inner: window.innerWidth, link: box(link), rest, code: box(code), lines };
-      });
-      const h = m.link.b - m.link.t;
-      if (h < 44 - 0.5) fail(`${where}: the "Read the security model" link is ${Math.round(h)}px tall, under the 44px tap target`);
-      for (const o of m.rest) if (o.l < m.link.r && m.link.l < o.r && o.t < m.link.b - 0.5 && m.link.t < o.b - 0.5) fail(`${where}: the "Read the security model" link overlaps another tap target`);
-      const rendered = m.lines.map((l) => l.trim());
-      if (rendered.some((l, i) => i + 1 < rendered.length && l.endsWith("-"))) fail(`${where}: the read-only command breaks inside a flag: ${JSON.stringify(rendered)}`);
-      if (m.code.l < 0 || m.code.r > m.inner - 16 + 0.5) fail(`${where}: the read-only command runs past the 16px content edge (${Math.round(m.code.l)} to ${Math.round(m.code.r)} of ${m.inner})`);
-      await page.close();
+          const rest = [...document.querySelectorAll("#faq a, #faq summary")].filter((e) => e !== link).map(box);
+          return { inner: window.innerWidth, link: box(link), rest, code: box(code), lines, scroll: document.documentElement.scrollWidth };
+        });
+        const h = m.link.b - m.link.t;
+        if (h < 44 - 0.5) fail(`${where}: the "Read the security model" link is ${Math.round(h)}px tall, under the 44px tap target`);
+        for (const o of m.rest) if (o.l < m.link.r && m.link.l < o.r && o.t < m.link.b - 0.5 && m.link.t < o.b - 0.5) fail(`${where}: the "Read the security model" link overlaps another tap target`);
+        const rendered = m.lines.map((l) => l.trim());
+        if (rendered.join(" ") !== command) fail(`${where}: the read-only command breaks inside a flag or word: ${JSON.stringify(rendered)}`);
+        if (m.code.l < 0 || m.code.r > m.inner - 16 + 0.5 || m.scroll > m.inner) fail(`${where}: the read-only command runs past the 16px content edge (${Math.round(m.code.l)} to ${Math.round(m.code.r)} of ${m.inner}, page ${m.scroll})`);
+      }
     }
+    await page.close();
   }
 }
 

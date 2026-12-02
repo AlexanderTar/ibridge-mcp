@@ -89,7 +89,8 @@ fn resolve(name: &str, mailboxes: &[ListedMailbox]) -> Option<MailboxPath> {
     with_role(mailboxes, role).map(|mailbox| mailbox.path.clone())
 }
 
-/// Lists the account's mailboxes on `lease` and resolves `name` among them.
+/// Lists the account's mailbox paths on `lease` (no STATUS, so no per-mailbox round trips)
+/// and resolves `name` among them.
 ///
 /// # Errors
 ///
@@ -99,7 +100,7 @@ pub(super) async fn resolve_listed<C: Connect>(
     lease: &mut Lease<'_, C>,
     name: &str,
 ) -> Result<MailboxPath, CoreError> {
-    let mailboxes = list_with(lease).await?;
+    let mailboxes = list_paths(lease).await?;
     resolve(name, &mailboxes).ok_or_else(|| CoreError::MailboxNotFound {
         available: mailboxes.into_iter().map(|mailbox| mailbox.path).collect(),
     })
@@ -144,7 +145,8 @@ pub(super) async fn select_resolving<C: Connect>(
     Ok((selected, resolved))
 }
 
-async fn list_with<C: Connect>(lease: &mut Lease<'_, C>) -> Result<Vec<ListedMailbox>, CoreError> {
+/// One LIST: every selectable mailbox with its role, counts left at zero.
+async fn list_paths<C: Connect>(lease: &mut Lease<'_, C>) -> Result<Vec<ListedMailbox>, CoreError> {
     let mut found = Vec::new();
     let reply = lease
         .run("LIST \"\" *", |response| {
@@ -158,20 +160,36 @@ async fn list_with<C: Connect>(lease: &mut Lease<'_, C>) -> Result<Vec<ListedMai
                 return;
             };
             let (role, special_use) = role_of(data.name.as_ref(), &data.name_attributes);
-            found.push((path, role, special_use));
+            found.push(ListedMailbox {
+                path,
+                role,
+                special_use,
+                total: 0,
+                unread: 0,
+            });
         })
         .await?;
     if reply.unparsed {
         return Err(CoreError::Protocol("imap command failed".to_owned()));
     }
-    let Some(session) = lease.session_mut() else {
-        return Err(CoreError::Network);
-    };
-    let mut mailboxes = Vec::with_capacity(found.len());
-    for (path, role, special_use) in found {
-        let status = session.status(path.as_str(), "(MESSAGES UNSEEN)").await;
-        let (total, unread) = match status {
-            Ok(status) => (status.exists, status.unseen.unwrap_or(0)),
+    Ok(found)
+}
+
+/// LIST plus a STATUS per mailbox for its counts.
+async fn list_with<C: Connect>(lease: &mut Lease<'_, C>) -> Result<Vec<ListedMailbox>, CoreError> {
+    let mut mailboxes = list_paths(lease).await?;
+    for mailbox in &mut mailboxes {
+        let Some(session) = lease.session_mut() else {
+            return Err(CoreError::Network);
+        };
+        match session
+            .status(mailbox.path.as_str(), "(MESSAGES UNSEEN)")
+            .await
+        {
+            Ok(status) => {
+                mailbox.total = status.exists;
+                mailbox.unread = status.unseen.unwrap_or(0);
+            }
             Err(error) => {
                 let mapped = map_command(&error);
                 // A refusal for one folder leaves it empty. A dead stream or a rate
@@ -179,16 +197,8 @@ async fn list_with<C: Connect>(lease: &mut Lease<'_, C>) -> Result<Vec<ListedMai
                 if matches!(mapped, CoreError::RateLimited { .. } | CoreError::Network) {
                     return Err(mapped);
                 }
-                (0, 0)
             }
-        };
-        mailboxes.push(ListedMailbox {
-            path,
-            role,
-            special_use,
-            total,
-            unread,
-        });
+        }
     }
     Ok(mailboxes)
 }

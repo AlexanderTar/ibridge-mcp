@@ -338,6 +338,11 @@ async fn a_mailbox_that_does_not_exist_is_a_tool_error_listing_the_real_ones() {
                 "{tool}: the error must list the real paths and name the role option, got {text:?}"
             ));
         }
+        if !lines_with(&fake, "STATUS").is_empty() {
+            failures.push(format!(
+                "{tool}: finding the real paths needs LIST only, not a STATUS per mailbox"
+            ));
+        }
         if tool == "mail_move" && !lines_with(&fake, "STORE").is_empty() {
             failures.push(format!("{tool}: a refused move must not delete anything"));
         }

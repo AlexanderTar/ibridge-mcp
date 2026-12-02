@@ -853,6 +853,19 @@ where
     }
 }
 
+/// The line that says a calendar, reminders or contacts write created `what`. A create whose
+/// `etag` could not be read back says so, because the item exists and creating it again
+/// would duplicate it.
+pub(crate) fn created_summary(what: &str, created: &ibridge_core::Created) -> String {
+    if created.etag.is_some() {
+        format!("{what} created")
+    } else {
+        format!(
+            "{what} created, but its etag could not be read back. It exists, so do not create it again; list it to get an etag before changing or deleting it"
+        )
+    }
+}
+
 pub(crate) fn respond<T: serde::Serialize>(
     value: &T,
     summary: String,

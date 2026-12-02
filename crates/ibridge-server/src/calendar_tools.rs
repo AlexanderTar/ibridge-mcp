@@ -19,7 +19,7 @@ use crate::calendar_dto::{
     ReminderListsOut, ReminderOut, RemindersOut, SkippedOut, UpdateEventParams,
     UpdateReminderParams, WriteOut,
 };
-use crate::handler::{IbridgeServer, mapped, page_limit, respond};
+use crate::handler::{IbridgeServer, created_summary, mapped, page_limit, respond};
 use crate::mail_api::MailApi;
 use crate::sanitize::strip_hidden;
 
@@ -273,9 +273,9 @@ where
         respond(
             &WriteOut {
                 id: encode_resource(&created.path),
-                etag: Some(created.etag.as_str().to_owned()),
+                etag: created.etag.as_ref().map(|etag| etag.as_str().to_owned()),
             },
-            "event created".to_owned(),
+            created_summary("event", &created),
         )
     }
 
@@ -470,9 +470,9 @@ where
         respond(
             &WriteOut {
                 id: encode_resource(&created.path),
-                etag: Some(created.etag.as_str().to_owned()),
+                etag: created.etag.as_ref().map(|etag| etag.as_str().to_owned()),
             },
-            "reminder created".to_owned(),
+            created_summary("reminder", &created),
         )
     }
 

@@ -242,7 +242,11 @@ mod tests {
             ..draft("Buy milk")
         };
         provider
-            .update(&created.path, &created.etag, &done)
+            .update(
+                &created.path,
+                created.etag.as_ref().expect("the etag was read back"),
+                &done,
+            )
             .await
             .expect("the etag create returned is the stored one, so the update matches");
         let file = created

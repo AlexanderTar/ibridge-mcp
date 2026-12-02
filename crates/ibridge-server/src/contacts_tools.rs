@@ -18,7 +18,7 @@ use crate::contacts_dto::{
     ContactListOut, ContactOut, CreateContactParams, GroupOut, LabeledOut, MembershipOut,
     SearchContactsParams, SetGroupMembershipParams, UpdateContactParams,
 };
-use crate::handler::{IbridgeServer, mapped, page_limit, respond};
+use crate::handler::{IbridgeServer, created_summary, mapped, page_limit, respond};
 use crate::mail_api::MailApi;
 use crate::sanitize::strip_hidden;
 
@@ -194,9 +194,9 @@ where
         respond(
             &WriteOut {
                 id: encode_resource(&created.path),
-                etag: Some(created.etag.as_str().to_owned()),
+                etag: created.etag.as_ref().map(|etag| etag.as_str().to_owned()),
             },
-            "contact created".to_owned(),
+            created_summary("contact", &created),
         )
     }
 

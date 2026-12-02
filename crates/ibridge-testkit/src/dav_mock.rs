@@ -84,6 +84,7 @@ struct State {
     counter: u64,
     fail_next_put: Option<u16>,
     put_without_etag: bool,
+    get_fails: Option<u16>,
     address_set: Option<String>,
     collection_row: bool,
 }
@@ -204,6 +205,11 @@ impl FakeCalDav {
     /// resource is stored with an `ETag` that a `GET` or `PROPFIND` returns.
     pub fn put_answers_without_etag(&self) {
         self.lock().put_without_etag = true;
+    }
+
+    /// Makes every `GET` answer `status`, as when the server fails after a write.
+    pub fn get_fails_with(&self, status: u16) {
+        self.lock().get_fails = Some(status);
     }
 
     /// Names of the resources stored in a collection.
@@ -470,6 +476,9 @@ fn delete_item(state: &mut State, request: &LoggedRequest) -> ResponseTemplate {
 }
 
 fn get_item(state: &State, request: &LoggedRequest) -> ResponseTemplate {
+    if let Some(status) = state.get_fails {
+        return ResponseTemplate::new(status);
+    }
     let Some((slug, Some(file))) = collection_slug(state, &request.path) else {
         return ResponseTemplate::new(404);
     };

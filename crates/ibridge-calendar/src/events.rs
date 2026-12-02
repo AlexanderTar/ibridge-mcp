@@ -817,7 +817,12 @@ mod tests {
             .expect("create when the PUT reply has no ETag");
         let moved = draft("Lunch", "2026-11-16T13:00:00Z", "2026-11-16T14:00:00Z");
         provider
-            .update_event(&created.path, &created.etag, &moved, &UpdateScope::Series)
+            .update_event(
+                &created.path,
+                created.etag.as_ref().expect("the etag was read back"),
+                &moved,
+                &UpdateScope::Series,
+            )
             .await
             .expect("the etag create returned is the stored one, so the update matches");
         let file = created

@@ -86,6 +86,10 @@ pub(crate) async fn sync_collection(
 
 /// Create a resource. Sends `If-None-Match: *`.
 ///
+/// Returns the new `ETag`, or `None` when the write succeeded but the server gave no `ETag`
+/// and reading it back failed. The resource exists then, so this is not an error: a caller
+/// that retried would create it twice.
+///
 /// # Errors
 ///
 /// Returns [`DavError::Conflict`] when the server answers 412.
@@ -95,13 +99,17 @@ pub(crate) async fn put_new(
     resource_url: &str,
     body: &str,
     content_type: &str,
-) -> Result<ETag, DavError> {
+) -> Result<Option<ETag>, DavError> {
     let (base, path) = split_url(resource_url)?;
     let request = PutResource::new(&path).create(body, content_type);
     let http_request = request
         .prepare_request(base)
         .map_err(|_| DavError::Protocol)?;
-    finish_put(transport, credentials, resource_url, http_request, &request).await
+    match put(transport, credentials, http_request, &request).await? {
+        Some(etag) => Ok(Some(etag)),
+        // Written. A failed read-back must not turn that into an error.
+        None => Ok(read_etag(transport, credentials, resource_url).await.ok()),
+    }
 }
 
 /// Replace a resource. Sends `If-Match` with `etag`.
@@ -122,7 +130,10 @@ pub(crate) async fn put_if_match(
     let http_request = request
         .prepare_request(base)
         .map_err(|_| DavError::Protocol)?;
-    finish_put(transport, credentials, resource_url, http_request, &request).await
+    match put(transport, credentials, http_request, &request).await? {
+        Some(etag) => Ok(etag),
+        None => read_etag(transport, credentials, resource_url).await,
+    }
 }
 
 /// Delete a resource. Sends `If-Match` with `etag`.
@@ -151,24 +162,26 @@ pub(crate) async fn delete_if_match(
     }
 }
 
-/// Reads the answer to a `PUT`. iCloud may leave out the `ETag` header, and the caller needs
-/// it to update or delete what it just wrote, so a missing one is read back from the server.
-async fn finish_put(
+/// Sends a `PUT` and reads the answer: the new `ETag`, or `None` when the write succeeded and
+/// the server left the header out, as iCloud may. The caller needs the `ETag` to update or
+/// delete what it just wrote, so it reads a missing one back with [`read_etag`].
+async fn put(
     transport: &impl Transport,
     credentials: &impl CredentialSource,
-    resource_url: &str,
     http_request: http::Request<String>,
     request: &impl DavRequest<
         Response = libdav::dav::PutResourceResponse,
         ParseError = libdav::dav::PutResourceParseError,
     >,
-) -> Result<ETag, DavError> {
+) -> Result<Option<ETag>, DavError> {
     let exchange = execute(transport, credentials, http_request).await?;
     let parts = parts_of(&exchange)?;
     match request.parse_response(&parts, &exchange.body) {
         Ok(response) => match response.etag.as_deref() {
-            Some(etag) => ETag::try_from(etag).map_err(|_| DavError::Protocol),
-            None => read_etag(transport, credentials, resource_url).await,
+            Some(etag) => ETag::try_from(etag)
+                .map(Some)
+                .map_err(|_| DavError::Protocol),
+            None => Ok(None),
         },
         Err(libdav::dav::PutResourceParseError::BadStatusCode(status))
             if status == StatusCode::PRECONDITION_FAILED =>
@@ -496,11 +509,55 @@ mod tests {
         )
         .await
         .expect("create");
-        assert_eq!(written.as_str(), "\"created\"");
+        assert_eq!(written.expect("an etag").as_str(), "\"created\"");
         let seen = script.requests();
         assert_eq!(seen[0].if_none_match.as_deref(), Some("*"));
         assert_eq!(seen[0].if_match, None);
         assert_eq!(seen[0].body, "BEGIN:VCALENDAR");
+    }
+
+    #[tokio::test]
+    async fn put_new_without_etag_reads_it_back_and_survives_a_failed_read_back() {
+        let reply = |read_back: u16| {
+            Script::new(move |request| {
+                if request.method() == http::Method::PUT {
+                    Response::builder()
+                        .status(201)
+                        .body(Full::new(Bytes::new()))
+                        .expect("response")
+                } else if read_back == 200 {
+                    Response::builder()
+                        .status(200)
+                        .header("etag", "\"read\"")
+                        .body(Full::new(Bytes::new()))
+                        .expect("response")
+                } else {
+                    xml(read_back, "")
+                }
+            })
+        };
+        let read = put_new(&reply(200), &credentials(), EVENT, "x", "text/calendar")
+            .await
+            .expect("create");
+        assert_eq!(read.expect("read back").as_str(), "\"read\"");
+        let unread = put_new(&reply(500), &credentials(), EVENT, "x", "text/calendar")
+            .await
+            .expect("the resource was written, so a failed read-back is not an error");
+        assert_eq!(unread, None);
+        let update = put_if_match(
+            &reply(500),
+            &credentials(),
+            EVENT,
+            "x",
+            "text/calendar",
+            &ETag::try_from("\"old\"").expect("etag"),
+        )
+        .await;
+        assert_eq!(
+            update,
+            Err(DavError::Protocol),
+            "an update still needs the new etag"
+        );
     }
 
     #[tokio::test]

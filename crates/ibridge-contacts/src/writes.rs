@@ -240,7 +240,11 @@ mod tests {
             ..ContactUpdate::default()
         };
         provider
-            .update(&created.path, &created.etag, &renamed)
+            .update(
+                &created.path,
+                created.etag.as_ref().expect("the etag was read back"),
+                &renamed,
+            )
             .await
             .expect("the etag create returned is the stored one, so the update matches");
         let (_, file) = created
@@ -250,6 +254,27 @@ mod tests {
             .expect("book and file");
         let stored = fake.body("card", file).expect("stored");
         assert!(stored.contains("FN:Grace Murray Hopper\r\n"), "{stored:?}");
+    }
+
+    #[tokio::test]
+    async fn a_create_that_was_stored_but_cannot_be_read_back_still_returns_the_new_card() {
+        let (fake, provider) = setup().await;
+        fake.put_answers_without_etag();
+        fake.get_fails_with(500);
+        let created = provider
+            .create(&draft("Grace Hopper", &["grace@example.com"], &[]))
+            .await
+            .expect("the card exists, so a retry would duplicate it: create must not fail");
+        let (_, file) = created
+            .path
+            .as_str()
+            .split_once('/')
+            .expect("book and file");
+        assert!(
+            fake.body("card", file).is_some(),
+            "the returned path is the stored card"
+        );
+        assert_eq!(fake.files("card").len(), 1, "exactly one card was written");
     }
 
     #[tokio::test]

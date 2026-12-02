@@ -366,6 +366,9 @@ impl DavClient {
 
     /// Create a resource with `If-None-Match: *`.
     ///
+    /// Returns `None` instead of the new `ETag` when the resource was written but the server
+    /// gave no `ETag` and reading it back failed.
+    ///
     /// # Errors
     ///
     /// Returns [`DavError::Conflict`] when the server answers 412.
@@ -374,7 +377,7 @@ impl DavClient {
         resource_url: &str,
         body: &str,
         content_type: &str,
-    ) -> Result<ibridge_core::ETag, DavError> {
+    ) -> Result<Option<ibridge_core::ETag>, DavError> {
         crate::sync::put_new(self, &self.credentials, resource_url, body, content_type).await
     }
 

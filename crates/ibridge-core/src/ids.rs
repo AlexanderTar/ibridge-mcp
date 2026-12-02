@@ -211,8 +211,9 @@ impl fmt::Display for ResourcePath {
 pub struct Created {
     /// Path of the new resource.
     pub path: ResourcePath,
-    /// `ETag` of the new resource.
-    pub etag: ETag,
+    /// `ETag` of the new resource. `None` when the server stored it but did not say, and
+    /// reading it back failed: the resource exists, so the caller must not create it again.
+    pub etag: Option<ETag>,
 }
 
 /// An HTTP `ETag` for a conditional DAV write.

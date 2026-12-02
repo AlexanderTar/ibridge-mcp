@@ -233,7 +233,7 @@ impl CalendarProvider for Fake {
         });
         Ok(Created {
             path: created,
-            etag: etag(1),
+            etag: Some(etag(1)),
         })
     }
 
@@ -338,7 +338,7 @@ impl RemindersProvider for Fake {
         });
         Ok(Created {
             path: created,
-            etag: etag(1),
+            etag: Some(etag(1)),
         })
     }
 

@@ -110,6 +110,6 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUC
 
 ## Licence
 
-Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The one exception is Apple's Sign in with Apple logo in `crates/ibridge-hosted/assets/`: it is Apple's artwork, committed unmodified, kept out of the published crate, and not covered by that licence.
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Two things are not covered by that licence. Apple's Sign in with Apple logo in `crates/ibridge-hosted/assets/` is Apple's artwork, committed unmodified and kept out of the published crate. The Outfit typeface (`outfit.woff2`), which the site and the hosted server's pages use, is licensed under the [SIL Open Font License 1.1](site/design/OFL-Outfit.txt).
 
 mcp-name: io.github.AlexanderTar/ibridge

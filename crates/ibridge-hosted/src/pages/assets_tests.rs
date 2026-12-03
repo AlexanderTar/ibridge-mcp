@@ -19,6 +19,7 @@ const FAVICON_ICO: &str = "/favicon.ico";
 const TOUCH_ICON: &str = "/apple-touch-icon.png";
 const MARK_LIGHT: &str = "/static/mark-light.svg";
 const MARK_DARK: &str = "/static/mark-dark.svg";
+const FONT: &str = "/static/outfit.woff2";
 
 #[tokio::test]
 async fn assets_are_served_with_type_and_cache_headers() {
@@ -33,6 +34,7 @@ async fn assets_are_served_with_type_and_cache_headers() {
         (FAVICON_PNG, "image/png"),
         (FAVICON_ICO, "image/x-icon"),
         (TOUCH_ICON, "image/png"),
+        (FONT, "font/woff2"),
     ] {
         let asset = h.get_path(path, IP, None).await;
         assert_eq!(asset.status, StatusCode::OK, "{path}: {}", asset.text);
@@ -135,12 +137,30 @@ async fn every_page_links_the_assets_and_nothing_external() {
         for wanted in [
             "style-src 'self'",
             "img-src 'self'",
+            "font-src 'self'",
             "frame-ancestors 'none'",
         ] {
             assert!(csp.contains(wanted), "{path} CSP has {wanted}: {csp}");
         }
         assert!(!csp.contains("unsafe-inline"), "{path} CSP: {csp}");
     }
+}
+
+/// The stylesheet names its typeface with a relative `url()`, so a browser asks this server for
+/// the file next to the stylesheet: it has to be there, and be a WOFF2 font.
+#[tokio::test]
+async fn the_font_the_stylesheet_names_is_served_by_this_server() {
+    let h = harness(Access::MultiTenant).await;
+    let css = h.get_path(CSS, IP, None).await.text;
+    let file = css
+        .split_once("@font-face")
+        .and_then(|(_, face)| face.split_once("url(\""))
+        .and_then(|(_, url)| url.split_once('"'))
+        .map(|(file, _)| file)
+        .expect("a @font-face with a url()");
+    let font = h.get_path(&format!("/static/{file}"), IP, None).await;
+    assert_eq!(font.status, StatusCode::OK, "{file}: {}", font.text);
+    assert_eq!(font.bytes.get(..4), Some(&b"wOF2"[..]), "{file} is a WOFF2");
 }
 
 /// Claude's connector list shows the root `/favicon.svg` only when it is a full-bleed square
@@ -297,6 +317,8 @@ fn the_design_copies_match_the_site() {
     for (copy, original) in [
         ("tokens.css", "tokens.css"),
         ("components.css", "components.css"),
+        ("outfit.woff2", "outfit.woff2"),
+        ("OFL-Outfit.txt", "OFL-Outfit.txt"),
         ("b-cloud-arch-favicon.svg", "icons/b-cloud-arch-favicon.svg"),
         (
             "b-cloud-arch-mark-light.svg",

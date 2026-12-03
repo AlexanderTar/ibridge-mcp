@@ -171,8 +171,9 @@ function checkPage() {
   }
 
   // Design tokens and components are the shipped ones, byte for byte.
-  for (const f of ["tokens.css", "components.css", "copy.js", "tick.svg"]) {
-    assert(read(join(PUBLIC, "assets", f)) === read(join(SITE, "design", f)) && read(join(SITE, "design", f)) !== "",
+  for (const f of ["tokens.css", "components.css", "copy.js", "tick.svg", "outfit.woff2", "OFL-Outfit.txt"]) {
+    const bytes = (p) => (existsSync(p) ? readFileSync(p) : Buffer.alloc(0));
+    assert(bytes(join(PUBLIC, "assets", f)).equals(bytes(join(SITE, "design", f))) && bytes(join(SITE, "design", f)).length > 0,
       `public/assets/${f} drifted from site/design/${f} (run node site/scripts/sync-design.mjs)`);
   }
 }
@@ -401,6 +402,43 @@ function checkIcons() {
 
 checkIcons();
 
+// ---------- Font coverage: a character Outfit lacks would silently render in a system font ----------
+// Covers every page that draws with the font: the site, the design pages and the server's templates.
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0", rarr: "→", larr: "←", middot: "·", hellip: "…",
+  mdash: "—", ndash: "–", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", times: "×", copy: "©", trade: "™", bull: "•", minus: "−", check: "✓" };
+async function checkFontCoverage() {
+  let fontkit;
+  try { fontkit = await import("fontkit"); } catch { return fail("fontkit is not installed (run: npm ci --prefix site)"); }
+  const file = join(SITE, "design", "outfit.woff2");
+  if (!existsSync(file)) return fail("site/design/outfit.woff2 is missing (see site/design/subset-outfit.py)");
+  const font = fontkit.create(readFileSync(file));
+  const root = join(SITE, "..");
+  const hosted = join(root, "crates", "ibridge-hosted");
+  const sources = [PUBLIC, join(SITE, "design"), join(hosted, "templates"), join(hosted, "assets")]
+    .flatMap(walk).filter((f) => /\.(html|css|js)$/.test(f));
+  assert(sources.some((f) => f.startsWith(join(hosted, "templates"))), "font coverage: no server templates found");
+  for (const source of sources) {
+    const name = relative(root, source);
+    let text = read(source).replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, "")
+      .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+      .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)));
+    if (source.endsWith(".html")) {
+      text = text.replace(/&([a-z][a-z0-9]*);/gi, (entity, id) => {
+        if (!(id in ENTITIES)) fail(`${name}: unknown entity ${entity}; add it to ENTITIES so its glyph is checked`);
+        return ENTITIES[id] ?? "";
+      });
+    }
+    // CSS draws characters from escapes too: content: "\2192" or content: '\2192'.
+    for (const [, , value] of text.matchAll(/content:\s*(["'])((?:(?!\1).)*)\1/g)) {
+      text += value.replace(/\\([0-9a-f]{1,6}) ?/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
+    }
+    const missing = new Set([...text].filter((c) => !/\s/.test(c) && !font.hasGlyphForCodePoint(c.codePointAt(0))));
+    for (const c of missing) fail(`${name}: Outfit has no glyph for "${c}" (U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}); change the character or add it to site/design/subset-outfit.py`);
+  }
+}
+
+await checkFontCoverage();
+
 // ---------- Unit 3: GitHub Pages hosting, 404, rendered checks ----------
 // GitHub Pages sends no custom headers, so the Content-Security-Policy travels in a <meta> tag on every page.
 // A meta CSP ignores frame-ancestors, report-uri and sandbox; those are left out.
@@ -446,7 +484,7 @@ function checkPagesConfig() {
 }
 
 const notFoundPage = () => read(join(PUBLIC, "404.html")) || "Not found";
-const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json", ".txt": "text/plain; charset=utf-8", ".xml": "application/xml" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".webmanifest": "application/manifest+json", ".txt": "text/plain; charset=utf-8", ".xml": "application/xml" };
 // Serves site/public the way GitHub Pages does: no custom headers, /privacy serves privacy.html, 404.html (status 404) for unknown paths.
 function serve() {
   const server = createServer((req, res) => {
@@ -512,6 +550,9 @@ async function checkRendered() {
           const result = await page.evaluate(() => axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] } }));
           for (const v of result.violations) fail(`${where}: axe ${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 100)}`);
           for (const v of await page.evaluate(() => window.__csp)) problems.push(`CSP violation: ${v}`);
+          // The page draws with the self-hosted font, not a fallback: the face was requested and loaded.
+          const loaded = await page.evaluate(async () => { await document.fonts.ready; return [...document.fonts].some((f) => f.family.includes("Outfit") && f.status === "loaded"); });
+          if (!loaded) problems.push("the Outfit web font did not load");
           if (label === "home") {
             // The "Listed on" label reads as a caption: the tertiary text colour, not the link colour of the three links after it.
             const colours = await page.evaluate(() => {

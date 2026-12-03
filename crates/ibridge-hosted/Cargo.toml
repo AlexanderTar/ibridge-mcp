@@ -3,7 +3,8 @@ name = "ibridge-hosted"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+# assets/design/outfit.woff2 is the Outfit typeface under the SIL Open Font License 1.1.
+license = "Apache-2.0 AND OFL-1.1"
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true

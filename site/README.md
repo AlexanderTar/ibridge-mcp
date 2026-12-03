@@ -24,7 +24,7 @@ cd site && npm ci && node scripts/check.mjs
 
 The check covers page copy, links, metadata, the meta CSP on every page, `CNAME`, the Pages workflow, and a rendered pass (axe, layout, console and CSP violations) against a local server that mimics Pages (`/privacy` → `privacy.html`, `404.html` for unknown paths). It needs Chrome (`CHROME_PATH` to override).
 
-Design files in `design/` are the source for `public/assets/`; run `node scripts/sync-design.mjs` after changing them.
+Design files in `design/` are the source for `public/assets/`; run `node scripts/sync-design.mjs` after changing them. That includes the font, `outfit.woff2`: the check fails when a page uses a character it lacks (see `design/README.md`, Typeface). The server's copies in `crates/ibridge-hosted/assets/design/` are copied by hand; a test there fails when one drifts.
 
 ## Crawl files, JSON-LD and the effective date
 

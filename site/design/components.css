@@ -8,7 +8,7 @@ body {
   margin: 0;
   background: var(--color-bg);
   color: var(--color-text);
-  font-family: var(--font-sans);
+  font-family: var(--font-text);
   font-size: var(--text-body);
   line-height: var(--leading-body);
   -webkit-font-smoothing: antialiased;
@@ -20,6 +20,7 @@ a:hover { text-decoration-thickness: 2px; }
 :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 3px; border-radius: 4px; }
 code, kbd, pre { font-family: var(--font-mono); font-size: 0.92em; }
 h1, h2, h3, p { margin: 0; }
+h1, h2, h3 { font-family: var(--font-display); font-weight: var(--weight-semibold); }
 .nobr { white-space: nowrap; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) {
@@ -37,10 +38,10 @@ h1, h2, h3, p { margin: 0; }
 .section-head .lede { margin-top: var(--space-4); }
 
 /* ---------- Type roles ---------- */
-.display { font-size: var(--text-display); line-height: var(--leading-display); letter-spacing: var(--tracking-display); font-weight: var(--weight-bold); text-wrap: balance; }
-.h1 { font-size: var(--text-h1); line-height: var(--leading-h1); letter-spacing: var(--tracking-h1); font-weight: var(--weight-bold); text-wrap: balance; }
-.h2 { font-size: var(--text-h2); line-height: var(--leading-h2); letter-spacing: var(--tracking-h2); font-weight: var(--weight-bold); text-wrap: balance; }
-.h3 { font-size: var(--text-h3); line-height: var(--leading-h3); letter-spacing: var(--tracking-h3); font-weight: var(--weight-semibold); }
+.display { font-family: var(--font-display); font-size: var(--text-display); line-height: var(--leading-display); letter-spacing: var(--tracking-display); font-weight: var(--weight-bold); text-wrap: balance; }
+.h1 { font-family: var(--font-display); font-size: var(--text-h1); line-height: var(--leading-h1); letter-spacing: var(--tracking-h1); font-weight: var(--weight-semibold); text-wrap: balance; }
+.h2 { font-family: var(--font-display); font-size: var(--text-h2); line-height: var(--leading-h2); letter-spacing: var(--tracking-h2); font-weight: var(--weight-semibold); text-wrap: balance; }
+.h3 { font-family: var(--font-display); font-size: var(--text-h3); line-height: var(--leading-h3); letter-spacing: var(--tracking-h3); font-weight: var(--weight-semibold); }
 .lede { font-size: var(--text-lede); line-height: var(--leading-lede); color: var(--color-text-secondary); text-wrap: pretty; }
 .small { font-size: var(--text-small); line-height: var(--leading-small); }
 .caption { font-size: var(--text-caption); line-height: var(--leading-caption); color: var(--color-text-tertiary); }
@@ -58,8 +59,11 @@ h1, h2, h3, p { margin: 0; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme]) .when-light { display: none; } }
 
 /* ---------- Logo lockup ---------- */
-.logo { display: inline-flex; align-items: center; gap: 10px; color: var(--color-text); text-decoration: none; font-weight: var(--weight-bold); font-size: 1.25rem; letter-spacing: -0.03em; }
-.logo img { width: 28px; height: 28px; }
+/* The outlined logo's proportions (logo/generate.py): Outfit 600 with a cap height of 0.4 of the
+   mark (a 1.75em mark), a gap of 0.22 of the mark, -0.01em, and the baseline on the deck. */
+.logo { display: inline-flex; align-items: center; gap: 0.385em; color: var(--color-text); text-decoration: none; font-family: var(--font-display); font-weight: var(--weight-semibold); font-size: 1.25rem; letter-spacing: -0.01em; }
+.logo img { width: 1.75em; height: 1.75em; }
+.logo span { position: relative; top: 0.155em; }
 
 /* ---------- Nav ---------- */
 .nav { position: sticky; top: 0; z-index: var(--z-nav); background: color-mix(in srgb, var(--color-bg) 82%, transparent); backdrop-filter: saturate(180%) blur(16px); -webkit-backdrop-filter: saturate(180%) blur(16px); border-bottom: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent); }
@@ -140,7 +144,7 @@ h1, h2, h3, p { margin: 0; }
 .price-card { display: flex; flex-direction: column; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-xl); padding: var(--space-6); }
 .price-card--featured { border-color: var(--color-brand); box-shadow: var(--shadow-lg); }
 .price-card .tag { align-self: flex-start; font-size: var(--text-caption); font-weight: var(--weight-semibold); padding: 4px 10px; border-radius: var(--radius-pill); background: var(--color-brand-tint); color: var(--color-link); margin-bottom: var(--space-4); }
-.price-card .price { margin-top: var(--space-4); font-size: 2.5rem; line-height: 1; font-weight: var(--weight-bold); letter-spacing: -0.03em; }
+.price-card .price { margin-top: var(--space-4); font-family: var(--font-display); font-size: 2.5rem; line-height: 1; font-weight: var(--weight-bold); letter-spacing: -0.02em; }
 .price-card .price small { font-size: var(--text-body); font-weight: var(--weight-medium); color: var(--color-text-secondary); letter-spacing: 0; }
 .price-card .price-alt { margin-top: var(--space-2); color: var(--color-text-secondary); }
 .price-card ul { list-style: none; margin: var(--space-5) 0 var(--space-6); padding: 0; display: grid; gap: var(--space-3); font-size: var(--text-small); }

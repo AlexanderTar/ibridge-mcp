@@ -428,8 +428,8 @@ async function checkFontCoverage() {
         return ENTITIES[id] ?? "";
       });
     }
-    // CSS draws characters from escapes too: content: "\2192".
-    for (const [, value] of text.matchAll(/content:\s*"([^"]*)"/g)) {
+    // CSS draws characters from escapes too: content: "\2192" or content: '\2192'.
+    for (const [, , value] of text.matchAll(/content:\s*(["'])((?:(?!\1).)*)\1/g)) {
       text += value.replace(/\\([0-9a-f]{1,6}) ?/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
     }
     const missing = new Set([...text].filter((c) => !/\s/.test(c) && !font.hasGlyphForCodePoint(c.codePointAt(0))));

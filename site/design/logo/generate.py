@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["fonttools==4.69.1", "uharfbuzz"]
+# dependencies = ["fonttools==4.69.1", "uharfbuzz==0.57.0"]
 # ///
 # iBridge logo versions with the wordmark outlined from Outfit SemiBold (OFL),
 # shaped by HarfBuzz with kerning. Writes the ibridge-logo-*.svg and ibridge-icon-*.svg files here.

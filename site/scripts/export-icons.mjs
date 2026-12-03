@@ -1,16 +1,17 @@
 // Exports icon B (Cloud Arch) from site/design/icons into site/public:
 // favicon.svg (theme-aware), apple-touch-icon.png (180x180), icon-512.png and og.png (1200x630).
 // Rasteriser: @resvg/resvg-js, pinned in package.json. Run: npm ci --prefix site && node site/scripts/export-icons.mjs
-// og.png draws text with a system sans font, so rerun it on macOS to regenerate; the committed PNG is what ships.
+// og.png's text is outlined from design/outfit.woff2 and design/logo (outline.mjs): no system font is used.
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Resvg } from "@resvg/resvg-js";
+import { text, wordmark } from "./outline.mjs";
 
 const SITE = join(dirname(fileURLToPath(import.meta.url)), "..");
 const icons = (f) => join(SITE, "design", "icons", f);
 const out = (f) => join(SITE, "public", f);
-const png = (svg, width, options = {}) => new Resvg(svg, { fitTo: { mode: "width", value: width }, ...options }).render().asPng();
+const png = (svg, width) => new Resvg(svg, { fitTo: { mode: "width", value: width }, font: { loadSystemFonts: false } }).render().asPng();
 
 copyFileSync(icons("b-cloud-arch-favicon.svg"), out("favicon.svg"));
 
@@ -35,12 +36,10 @@ const og = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" vi
   <rect x="0" y="600" width="1200" height="6" fill="#E0532B"/>
   <g transform="translate(120 0)">
   <svg x="96" y="150" width="260" height="260" viewBox="0 0 64 64">${tileInner}</svg>
-  <g font-family="Helvetica Neue, Helvetica, Arial, sans-serif" fill="#0F2538">
-    <text x="412" y="252" font-size="112" font-weight="700" letter-spacing="-3">iBridge</text>
-    <text x="414" y="326" font-size="42" fill="#46576A">Connect iCloud to your</text>
-    <text x="414" y="378" font-size="42" fill="#46576A">AI assistant</text>
-    <text x="414" y="448" font-size="30" font-weight="600" fill="#0B7A80">Mail · Calendar · Contacts</text>
-  </g>
+  ${wordmark(412, 252, 112, "#0F2538")}
+  ${text(414, 326, "Connect iCloud to your", { size: 42, fill: "#46576A" })}
+  ${text(414, 378, "AI assistant", { size: 42, fill: "#46576A" })}
+  ${text(414, 448, "Mail · Calendar · Contacts", { size: 30, weight: 600, fill: "#0B7A80" })}
   </g>
 </svg>`;
-writeFileSync(out("og.png"), png(og, 1200, { font: { loadSystemFonts: true, defaultFontFamily: "Helvetica Neue" } }));
+writeFileSync(out("og.png"), png(og, 1200));

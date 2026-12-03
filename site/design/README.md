@@ -13,6 +13,8 @@ Open the HTML files straight from disk. They load nothing from the network: no a
 | `components.css` | Component styles, built only from tokens |
 | `outfit.woff2`, `OFL-Outfit.txt` | The typeface and its licence |
 | `subset-outfit.py` | Rebuilds `outfit.woff2`: `uv run site/design/subset-outfit.py <Outfit.ttf>` |
+| `logo/` | The outlined logo (mark and Outfit SemiBold wordmark) as standard, on-dark, on-colour and mono-dark SVGs, square icons, and `generate.py`, which writes them |
+| `readme-cover/` | README cover art and the 1280 × 640 `social-preview.png`: `node site/design/readme-cover/build.mjs`. Upload the social preview by hand in the repository's settings on GitHub |
 | `copy.js` | The copy-to-clipboard behaviour for URL and command boxes |
 | `directions/1-daylight.html`, `2-workbench.html`, `3-dawn.html` | The three landing-page mocks |
 | `icons/build-icons.mjs` | Generates every icon SVG and the comparison page: `node site/design/icons/build-icons.mjs` |
@@ -24,6 +26,8 @@ Screenshots are in `~/.swarm/screenshots/CHORE-227/design/` (pages at 1440 and 3
 Outfit (SIL OFL 1.1) is the only typeface: headings and the wordmark in SemiBold 600 (the display role 700), body text 400. `tokens.css` declares it with `font-display: swap` and a relative `url()`, so the same file serves the site and the hosted server, and exposes it as `--font-display` and `--font-text`. System fonts follow it as fallbacks; Apple's button keeps the system font, as Apple's guidelines require.
 
 `outfit.woff2` is a subset with a 400 to 700 weight axis. `node site/scripts/check.mjs` fails when a page, a design page or a server template uses a character the subset lacks, because the browser would silently draw that one in another font.
+
+The generated images (`public/og.png`, the README covers, the social preview) use no installed font: `site/scripts/outline.mjs` turns their text into paths from `outfit.woff2` and places the outlined logo files.
 
 ## Brand colours
 

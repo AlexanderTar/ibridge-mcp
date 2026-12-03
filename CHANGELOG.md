@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- New typeface: ibridge.fyi and the hosted server's pages are set in Outfit (SIL Open Font License 1.1), served from their own origin as one WOFF2 file. The pages' Content-Security-Policy now includes `font-src 'self'`. Apple's "Sign in with Apple" button keeps the system font.
+- The logo's wordmark is Outfit SemiBold. The outlined logo files and their generator are in `site/design/logo/`, and the social card, README covers and a new GitHub social preview are drawn with them, using no installed font.
+
 ## [1.1.1] - 2026-12-03
 
 ### Added

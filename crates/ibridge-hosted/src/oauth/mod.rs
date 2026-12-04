@@ -11,6 +11,7 @@ mod dcr;
 mod metadata;
 pub(crate) mod pending;
 mod token;
+mod verification;
 
 #[cfg(test)]
 mod authorize_apple_tests;
@@ -60,6 +61,7 @@ pub struct OAuthConfig {
     allowed: Option<HashSet<String>>,
     behind_proxy: bool,
     contact: Option<String>,
+    muse_challenge: Option<String>,
     identity: Option<IdentityConfig>,
     billing: Option<BillingConfig>,
 }
@@ -129,6 +131,7 @@ impl OAuthConfig {
             allowed,
             behind_proxy: false,
             contact: None,
+            muse_challenge: None,
             identity: None,
             billing: None,
         })
@@ -153,6 +156,19 @@ impl OAuthConfig {
     pub fn contact(mut self, contact: impl Into<String>) -> Self {
         self.contact = Some(contact.into());
         self
+    }
+
+    /// Serves the Muse connector verification file for `token`, a hex challenge
+    /// Muse issued. Muse fetches it from `/.well-known/muse-challenge/<token>`.
+    #[must_use]
+    pub fn muse_challenge(mut self, token: impl Into<String>) -> Self {
+        self.muse_challenge = Some(token.into());
+        self
+    }
+
+    /// The Muse challenge, when the operator set one.
+    pub(crate) fn muse_challenge_token(&self) -> Option<&str> {
+        self.muse_challenge.as_deref()
     }
 
     /// Turns on Sign in with Apple through Firebase.
@@ -408,6 +424,7 @@ pub(crate) async fn router_with(
             gating,
         ))
         .merge(metadata::routes(&shared))
+        .merge(verification::routes(&shared))
         .merge(dcr::routes(&shared))
         .merge(authorize::routes(&shared))
         .merge(token::routes(&shared))

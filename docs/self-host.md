@@ -35,6 +35,7 @@ docker run --rm --name ibridge -p 8080:8080 -v ibridge-data:/data \
 | `IBRIDGE_SIGNUPS` | `open` (default) or `closed`. `closed` needs the allowlist. |
 | `IBRIDGE_SIGNUP_CAP` | Accounts an open public service holds. Default 50. Whole number, at least 1. |
 | `IBRIDGE_CONTACT` | Contact address shown on the privacy and terms pages. One line, at most 200 characters. |
+| `IBRIDGE_MUSE_CHALLENGE` | Optional. The token from Muse's Verify MCP server step: 16 to 128 lowercase hex characters. While it is set, `/.well-known/muse-challenge/<token>` answers `muse-challenge=<token>` as plain text, with no sign-in. Unset it once Muse has verified the server. |
 | `IBRIDGE_BEHIND_PROXY` | `true` or `false` (default). Turn it on behind Fly's or Railway's proxy. See [Behind a proxy](#behind-a-proxy). |
 | `IBRIDGE_LOG` | Log level: `error`, `warn`, `info` (default), `debug` or `trace`. Logs are JSON on stdout. |
 

@@ -19,6 +19,8 @@ pub const ALLOWED_APPLE_IDS: &str = "IBRIDGE_ALLOWED_APPLE_IDS";
 pub const SIGNUPS: &str = "IBRIDGE_SIGNUPS";
 /// The environment variable holding the contact address the privacy policy and terms show.
 pub const CONTACT: &str = "IBRIDGE_CONTACT";
+/// The environment variable holding the Muse connector verification token, a hex string.
+pub const MUSE_CHALLENGE: &str = "IBRIDGE_MUSE_CHALLENGE";
 /// The environment variable that sets how many accounts an open service holds.
 pub const SIGNUP_CAP: &str = "IBRIDGE_SIGNUP_CAP";
 
@@ -87,6 +89,9 @@ pub enum StartError {
     /// `IBRIDGE_CONTACT` is longer than 200 characters or holds a control character.
     #[error("{CONTACT} must be one line of at most 200 characters")]
     BadContact,
+    /// `IBRIDGE_MUSE_CHALLENGE` is not 16 to 128 lowercase hex characters.
+    #[error("{MUSE_CHALLENGE} must be 16 to 128 lowercase hex characters")]
+    BadMuseChallenge,
     /// The public URL cannot be an OAuth issuer.
     #[error(transparent)]
     PublicUrl(#[from] ConfigError),
@@ -152,6 +157,12 @@ impl HostedConfig {
             }
             oauth = oauth.contact(contact);
         }
+        if let Some(token) = env(MUSE_CHALLENGE)
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+        {
+            oauth = oauth.muse_challenge(muse_challenge(token)?);
+        }
         let identity = IdentityConfig::from_env(&env).map_err(StartError::Identity)?;
         let billing = BillingConfig::from_env(&env).map_err(StartError::Billing)?;
         if billing.is_some() {
@@ -180,6 +191,18 @@ fn behind_proxy_env(value: Option<&str>) -> Result<bool, StartError> {
         None | Some("" | "false" | "0") => Ok(false),
         Some("true" | "1") => Ok(true),
         Some(_) => Err(StartError::BadBehindProxy),
+    }
+}
+
+/// A Muse challenge token: 16 to 128 lowercase hex characters, so it is safe in a path and a body.
+fn muse_challenge(token: String) -> Result<String, StartError> {
+    let hex = token
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    if hex && (16..=128).contains(&token.len()) {
+        Ok(token)
+    } else {
+        Err(StartError::BadMuseChallenge)
     }
 }
 
@@ -288,6 +311,33 @@ mod tests {
         for bad in [too_long.as_str(), "line one\nline two"] {
             let error = resolve(Mode::Public, &[(CONTACT, bad)]).expect_err("refused");
             assert!(matches!(error, StartError::BadContact), "{bad:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn muse_challenge_comes_from_the_environment() {
+        use super::MUSE_CHALLENGE;
+        let token = "6d05564ec11a6322146485e187f3ffe161c66d6560980345fa8c04bc92714be2";
+        let padded = format!(" {token}\n");
+        let config = resolve(Mode::Public, &[(MUSE_CHALLENGE, &padded)]).expect("resolves");
+        assert_eq!(config.oauth.muse_challenge_token(), Some(token), "trimmed");
+        for blank in [vec![], vec![(MUSE_CHALLENGE, "  ")]] {
+            let config = resolve(Mode::Public, &blank).expect("resolves");
+            assert_eq!(config.oauth.muse_challenge_token(), None, "{blank:?}: off");
+        }
+        let too_long = "a".repeat(129);
+        for bad in [
+            "abc123",
+            "6D05564EC11A6322",
+            "6d05564e/c11a6322",
+            "../../../etc/pass",
+            too_long.as_str(),
+        ] {
+            let error = resolve(Mode::Public, &[(MUSE_CHALLENGE, bad)]).expect_err("refused");
+            assert!(
+                matches!(error, StartError::BadMuseChallenge),
+                "{bad:?}: {error}"
+            );
         }
     }
 

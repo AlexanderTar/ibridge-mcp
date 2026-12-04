@@ -6,7 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- The hosted server can serve the Muse connector verification file. Set `IBRIDGE_MUSE_CHALLENGE` to the token Muse gives (16 to 128 lowercase hex characters), and `/.well-known/muse-challenge/<token>` answers `muse-challenge=<token>` as plain text, with no sign-in. Any other token, or none set, answers 404. Unset it after verifying.
+
 ### Changed
+
+- The privacy policy and terms on ibridge.fyi name Endurance Intelligence Ltd (company number 16803435, registered in England and Wales) as the operator. The privacy policy names it as the data controller, with privacy@ibridge.fyi as the contact. The terms name it as the provider, with support@ibridge.fyi for questions and refunds. Both are effective 4 December 2026. Every site footer now shows the company's registered name, number and registered office. The privacy policy gains a "Where your data is stored" section: data is hosted by Render in the US, and the transfer from the UK rests on the UK–US data bridge (Render, Google and Stripe are certified under the UK Extension to the EU–US Data Privacy Framework), with the UK Addendum in Render’s data processing agreement. A "Requests from public authorities" section says data is disclosed only where the law requires it, after checking the request is lawful, challenging or refusing one that is unlawful or too broad, disclosing the minimum, keeping a record, and telling the user where the law allows.
 
 - New typeface: ibridge.fyi and the hosted server's pages are set in Outfit (SIL Open Font License 1.1), served from their own origin as one WOFF2 file. The pages' Content-Security-Policy now includes `font-src 'self'`. Apple's "Sign in with Apple" button keeps the system font.
 - The logo's wordmark is Outfit SemiBold. The outlined logo files and their generator are in `site/design/logo/`, and the social card, README covers and a new GitHub social preview are drawn with them, using no installed font.

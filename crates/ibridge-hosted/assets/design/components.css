@@ -185,6 +185,7 @@ h1, h2, h3 { font-family: var(--font-display); font-weight: var(--weight-semibol
 .footer-links a { color: var(--color-text-secondary); text-decoration: none; display: inline-block; padding: 11px 0; }
 .footer-links a:hover { color: var(--color-text); text-decoration: underline; }
 .footer .disclaimer { margin-top: var(--space-5); padding-top: var(--space-5); border-top: 1px solid var(--color-border); }
+.footer .disclaimer + .disclaimer { margin-top: var(--space-2); padding-top: 0; border-top: 0; }
 
 /* ---------- Product window (illustration frame) ----------
    The only place control-like pictures (buttons, fields) may appear on the

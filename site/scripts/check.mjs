@@ -219,15 +219,19 @@ checkJsonLd();
 
 // ---------- Round 2: /privacy and /terms are pages of this site ----------
 // Text is the hosted iBridge instance's policy with billing and Sign in with Apple on (crates/ibridge-hosted/templates).
-const CONTACT = "taraymovich@gmail.com";
+// The operator, from the Companies House register (company 16803435), named in both pages and in every footer.
+const OPERATOR = "Endurance Intelligence Ltd";
+const COMPANY_LINE = "Endurance Intelligence Ltd, registered in England and Wales, company number 16803435. Registered office: 3rd Floor, 86-90 Paul Street, London, England, EC2A 4NE.";
+const CONTACT = { privacy: "privacy@ibridge.fyi", terms: "support@ibridge.fyi" };
 const LEGAL = {
   privacy: ["Privacy policy", "iBridge is unofficial and not affiliated with Apple", "What we store", "Revoke the password at Apple", "How long we keep things", "Who else is involved", "Your choices and contact",
     "If you sign in with Apple", "Your plan: your Stripe customer and subscription ids", "Google, through Firebase Authentication",
-    "Stripe is the seller of record", "end your subscription at Stripe", "We do not store the content of your mail, calendar or contacts", CONTACT],
+    "Stripe is the seller of record", "end your subscription at Stripe", "We do not store the content of your mail, calendar or contacts",
+    "Who we are", `${OPERATOR} is the data controller`, "Where your data is stored", "Requests from public authorities", "only where the law requires us to", "disclose only the minimum data needed to comply", "hosted by Render in the United States", "UK Extension to the EU–US Data Privacy Framework", "UK Addendum", "company number 16803435", CONTACT.privacy],
   terms: ["Terms of use", "iBridge is an unofficial service", "It is not affiliated with Apple or endorsed by Apple", "Your account and Apple's terms",
     "What you are responsible for", "Subscription and payment", "US$1.99/month or US$19.99/year", "renews automatically", "Cancelling",
     "end of the period you have paid for", "Stripe, which is the seller of record", "A failed payment", "Fair use", "No warranty",
-    "Suspension and deletion", "Changes and contact", CONTACT],
+    "Suspension and deletion", "Changes and contact", `iBridge is provided by ${OPERATOR}`, `agreement between you and ${OPERATOR}`, "company number 16803435", CONTACT.terms],
 };
 const LEGAL_BANNED = [/reminders?/i, /chatgpt/i, /sealed/i, /read-only/i, /read only/i, /unless you chose/i, /\{\{|\{%/, /operator of this service has not published/i,
   // User 2026-11-18: no risk or decryption sections, no domain names in the legal text.
@@ -244,11 +248,14 @@ function checkLegal() {
     for (const copy of required) assert(flat.includes(squash(copy)), `${name}: copy missing: "${copy}"`);
     assertCurly(name, html);
     for (const re of LEGAL_BANNED) assert(!re.test(text), `${name}: banned text present: ${re}`);
-    assert(!/\bibridge\b/.test(visibleText(html.replace(/<code\b[^>]*>[\s\S]*?<\/code>/gi, " "))), `${name}: lowercase 'ibridge' in visible text outside code`);
+    // Code and email addresses are identifiers, so they keep lowercase ibridge.
+    const proseOnly = html.replace(/<code\b[^>]*>[\s\S]*?<\/code>/gi, " ").replace(/<a\b[^>]*href="mailto:[^"]*"[^>]*>[^<]*<\/a>/gi, " ");
+    assert(!/\bibridge\b/.test(visibleText(proseOnly)), `${name}: lowercase 'ibridge' in visible text outside code and email addresses`);
     assert(new RegExp(`<title>[^<]*iBridge[^<]*</title>`).test(html), `${name}: title must name iBridge`);
     assert(/<h1\b/.test(html) && html.includes("assets/components.css") && html.includes("assets/tokens.css"), `${name}: needs an h1 and the design system styles`);
     assert(!/<style\b|\sstyle="/i.test(html), `${name}: no inline styles (the CSP allows only 'self')`);
-    assert(new RegExp(`href="mailto:${CONTACT}"`).test(html), `${name}: contact must be a mailto link`);
+    assert(html.includes(`href="mailto:${CONTACT[name]}"`), `${name}: contact must be a mailto link to ${CONTACT[name]}`);
+    for (const addr of html.match(/mailto:[^"]+/g) || []) assert(addr === `mailto:${CONTACT[name]}`, `${name}: every mailto link must go to ${CONTACT[name]}, not ${addr}`);
     assert(/<footer\b[\s\S]*href="\/privacy"[\s\S]*href="\/terms"/.test(html), `${name}: footer must link to /privacy and /terms`);
     const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
     for (const [tag, href] of [...html.matchAll(/<a\b[^>]*\bhref="([^"]*)"[^>]*>/g)].map((m) => [m[0], m[1]])) {
@@ -263,12 +270,23 @@ function checkLegal() {
 
 checkLegal();
 
+// Every page with a footer carries the company line: registered name, number and office.
+function checkCompanyLine() {
+  for (const name of ["index", "privacy", "terms"]) {
+    const footer = (read(join(PUBLIC, `${name}.html`)).match(/<footer\b[\s\S]*?<\/footer>/) || [""])[0];
+    assert(squash(visibleText(footer)).includes(squash(COMPANY_LINE)), `${name}: footer must carry the company line`);
+  }
+}
+
+checkCompanyLine();
+
 const metaContent = (html, attr, name) => (html.match(new RegExp(`<meta\\b[^>]*\\b${attr}="${name}"[^>]*\\bcontent="([^"]*)"`, "i")) || [])[1] ?? "";
 
 // ---------- GEO I1 unit 2: Open Graph tags and the effective date on /privacy and /terms ----------
 // Effective is the date of the last change to the legal text: a72dc5f (2026-11-18) dropped the risk sections and domain names;
-// later commits touched only the repo links and the meta CSP. Update both fields whenever the policy or terms wording changes.
-const EFFECTIVE = { iso: "2026-11-18", shown: "18 November 2026" };
+// later commits touched only the repo links and the meta CSP; 2026-12-04 named Endurance Intelligence Ltd as operator and its contacts.
+// Update both fields whenever the policy or terms wording changes.
+const EFFECTIVE = { iso: "2026-12-04", shown: "4 December 2026" };
 const LEGAL_META = {
   privacy: { title: "Privacy policy · iBridge", description: "How iBridge handles your data: what it stores, what it can and cannot see, and how to delete it." },
   terms: { title: "Terms of use · iBridge", description: "The terms for using iBridge: your account, subscription and payment, fair use and what iBridge does not promise." },

@@ -227,7 +227,7 @@ const LEGAL = {
   privacy: ["Privacy policy", "iBridge is unofficial and not affiliated with Apple", "What we store", "Revoke the password at Apple", "How long we keep things", "Who else is involved", "Your choices and contact",
     "If you sign in with Apple", "Your plan: your Stripe customer and subscription ids", "Google, through Firebase Authentication",
     "Stripe is the seller of record", "end your subscription at Stripe", "We do not store the content of your mail, calendar or contacts",
-    "Who we are", `${OPERATOR} is the data controller`, "Where your data is stored", "hosted by Render in the United States", "UK Extension to the EU–US Data Privacy Framework", "UK Addendum", "company number 16803435", CONTACT.privacy],
+    "Who we are", `${OPERATOR} is the data controller`, "Where your data is stored", "Requests from public authorities", "only where the law requires us to", "disclose only the minimum data needed to comply", "hosted by Render in the United States", "UK Extension to the EU–US Data Privacy Framework", "UK Addendum", "company number 16803435", CONTACT.privacy],
   terms: ["Terms of use", "iBridge is an unofficial service", "It is not affiliated with Apple or endorsed by Apple", "Your account and Apple's terms",
     "What you are responsible for", "Subscription and payment", "US$1.99/month or US$19.99/year", "renews automatically", "Cancelling",
     "end of the period you have paid for", "Stripe, which is the seller of record", "A failed payment", "Fair use", "No warranty",

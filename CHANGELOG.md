@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-05
+
 ### Added
 
 - The server answers `completion/complete` for prompt arguments: contact names for `sender` and `name`, calendar names for `calendar`, and mailbox paths for `mailbox`, from your own account only. Names that start with what you typed come back, ignoring case, at most 100. An unknown prompt or argument, a prompt that is not listed, a service that is off, and an error from iCloud all give no suggestions. What was read is kept in memory and used again for at most 60 seconds, and neither what you type nor what is suggested is logged. On the hosted server a completion needs an active plan, counts against the account's four calls at once, and shares the budget of 60 a minute with tool calls.
@@ -89,7 +91,8 @@ First release. iBridge is distributed as source: build it with Rust, or use the 
 - Secrets are never logged and are wiped after use. The hosted server stores each password sealed with a key derived from the token that unlocks it, so nothing in its settings or storage can decrypt it.
 - Mail, event, reminder and contact text reaches the client as plain JSON fields. Hidden Unicode (tag characters, bidirectional controls, zero-width characters) is stripped from it, and HTML mail loses text hidden with `display:none`, `visibility:hidden`, `font-size:0`, `opacity:0`, a zero height with `overflow:hidden` or the `hidden` attribute (CSS comments and character references in the style are resolved first), plus `<script>`, `<style>`, `<head>` and comments, before it becomes text. Each read tool's description says where its text comes from.
 
-[Unreleased]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.0.0...v1.0.1

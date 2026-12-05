@@ -18,8 +18,8 @@ use rmcp::handler::server::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CacheScope, CallToolResult, ContentBlock, ErrorData, GetPromptRequestParams, GetPromptResponse,
-    ListPromptsResult, PaginatedRequestParams, ProtocolVersion, ResourceContents,
-    ServerCapabilities, ServerConfig, Tool,
+    Icon, Implementation, ListPromptsResult, PaginatedRequestParams, ProtocolVersion,
+    ResourceContents, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
@@ -1238,6 +1238,19 @@ fn status_summary(status: &AccountStatusOut) -> String {
     parts.join("; ")
 }
 
+/// The product site's icons. A client may fetch them; the server never does. The hosted
+/// server replaces them with the icons at its own public URL.
+fn site_icons() -> Vec<Icon> {
+    vec![
+        Icon::new("https://ibridge.fyi/favicon.svg")
+            .with_mime_type("image/svg+xml")
+            .with_sizes(vec!["any".to_owned()]),
+        Icon::new("https://ibridge.fyi/icon-512.png")
+            .with_mime_type("image/png")
+            .with_sizes(vec!["512x512".to_owned()]),
+    ]
+}
+
 #[expect(
     clippy::unused_async_trait_impl,
     reason = "the generated tool listing returns without waiting"
@@ -1258,10 +1271,9 @@ where
         if let Some(prompts) = capabilities.prompts.as_mut() {
             prompts.list_changed = Some(false);
         }
-        ServerConfig::new(capabilities).with_server_info(rmcp::model::Implementation::new(
-            "ibridge",
-            env!("CARGO_PKG_VERSION"),
-        ))
+        ServerConfig::new(capabilities).with_server_info(
+            Implementation::new("ibridge", env!("CARGO_PKG_VERSION")).with_icons(site_icons()),
+        )
     }
 
     async fn list_prompts(

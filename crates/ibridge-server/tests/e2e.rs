@@ -832,6 +832,24 @@ async fn e2e_initialize_reports_ibridge_and_crate_version() {
     );
 }
 
+#[tokio::test]
+async fn initialize_offers_the_product_site_icons() {
+    let client = connect(IbridgeServer::read_write(
+        account(),
+        Arc::new(Scripted::default()),
+    ))
+    .await;
+    let info = client.peer_info().expect("initialize completed");
+    let server = info.server_info.as_ref().expect("server info");
+    assert_eq!(
+        serde_json::to_value(&server.icons).expect("icons"),
+        serde_json::json!([
+            { "src": "https://ibridge.fyi/favicon.svg", "mimeType": "image/svg+xml", "sizes": ["any"] },
+            { "src": "https://ibridge.fyi/icon-512.png", "mimeType": "image/png", "sizes": ["512x512"] },
+        ])
+    );
+}
+
 /// The model-visible text of a result: every text block, in order.
 fn text_blocks(result: &CallToolResult) -> Vec<String> {
     result

@@ -27,6 +27,8 @@ iBridge is distributed as source. There are no prebuilt binaries: you build it w
 - **Contacts:** search and read contacts, create, update and delete them.
 - **Account:** `account_status` reports which services are reachable.
 - **Prompts:** six prompt templates, modelled on the [example prompts](#example-prompts), for clients that show MCP prompts. One is listed only when every tool it names is, so `--read-only` hides those that send, create, or edit.
+- **Completions:** while you fill in a prompt, the server suggests contact names, calendar names, and mailbox names from your own account, for clients that ask.
+- **Titles and icons:** every tool has a title and says whether it only reads, can overwrite, delete, or send something, is safe to repeat, and reaches beyond the server. The server also offers the iBridge icon: a local install points your client at the copy on ibridge.fyi, and a hosted server at its own copy.
 
 Tools that change anything are marked as such. Mail, event and contact text reaches the client as plain JSON fields, with hidden characters and hidden HTML removed, and each read tool says where its text comes from.
 

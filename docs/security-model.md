@@ -49,7 +49,7 @@ Both are optional and off by default. A self-hosted or local server is never gat
 - **The callback is bound to the browser that started it.** Apple posts it cross-site, so the binder cookie `__Host-ibridge_siwa` is `SameSite=None`. A callback with no cookie, the wrong cookie, a replayed or expired state (10 minutes) is refused. Pending sign-ins and pending authorize requests are capped in number, and `/signin/apple` is rate limited by client address.
 - **Delete account** needs a fresh Apple sign-in. The asker's user id travels in the pending sign-in's return target, because the cross-site callback carries no session cookie; the Apple account that signs in must be that user's. The server then cancels every live Stripe subscription on the user's customer at once (and stops the deletion if one that gives access cannot be cancelled), removes the user's rows and sealed copies, ends the user's sessions, revokes the Apple authorization and deletes the Firebase user. Apple and Firebase come last: a failure there is reported, not retried.
 - **Stripe** holds the card and the tax. The server never sees a card number. It sends the customer to Stripe-hosted Checkout and the customer portal, and learns the result from `POST /billing/webhook`. The webhook accepts a request only with a valid `Stripe-Signature` (HMAC-SHA-256 over the raw body with `IBRIDGE_STRIPE_WEBHOOK_SECRET`) whose timestamp is within five minutes, ignores an event id it has seen, and takes the subscription's status and period end from a fresh API read, not from the event body. `/billing/return` accepts only a Checkout Session that belongs to the signed-in user. Every Stripe request pins `Stripe-Version`.
-- **The access gate** is on `tools/call` only. Without an active plan (or the complimentary flag) a call returns an MCP tool error that links to `/account`; `tools/list`, `prompts/list`, `prompts/get`, and sign-in still work. Prompts are static text and read nothing from the account. `past_due` keeps access. When billing is on, a grant that belongs to no user is denied.
+- **The access gate** is on `tools/call` and `completion/complete` only. Without an active plan (or the complimentary flag) a call returns an MCP tool error that links to `/account`; `tools/list`, `prompts/list`, `prompts/get`, and sign-in still work. Prompts are static text and read nothing from the account. Without a plan, `completion/complete` reads nothing and returns no suggestions. `past_due` keeps access. When billing is on, a grant that belongs to no user is denied.
 - **Allowlist and billing do not mix for users with no linked address.** A signed-in user who has not connected an iCloud address yet is told the service is private and is not offered a plan, because nobody should pay before the server knows they may join. Comp such a user by uid with `ibridge admin comp`.
 
 ## Download links
@@ -87,6 +87,16 @@ A download answers with `Content-Disposition: attachment` and a file name that c
 - The server holds the whole message and the decoded part in memory for a download. The cap of four at once bounds it, and iCloud's message size limit bounds one.
 - The per-address rate limit shares the limits of the sign-in pages: clients behind one address share a budget.
 - An operator or an attacker who controls the running server can read the password as always (see [Limits of sealing](#limits-of-sealing)); links do not change that.
+
+## Completions
+
+A client can ask for suggestions while someone fills in a prompt argument (`completion/complete`). This reads contact names, calendar names, or mailbox names of the signed-in account from iCloud, with the password the request carries, and only for a prompt that grant is offered.
+
+- What was typed stays on the server: it matches the names itself and sends no typed text to iCloud.
+- The names read are kept in the server's memory for 60 seconds, so that typing does not read iCloud on every key. They are never written to disk. Like idle mail sessions, they serve every grant of the account with the same scope, so a grant whose password was just revoked at Apple can still get them for up to that minute.
+- Neither the typed text nor a suggestion is logged. A read that fails logs the prompt, the argument, the kind of failure, and the account's database id, and is not tried again for 60 seconds.
+- A completion takes one of the account's four calls at once, and a refused login counts toward revoking the grant, as for a tool call.
+- An error from iCloud returns no suggestions and no server text.
 
 ## Threat model
 

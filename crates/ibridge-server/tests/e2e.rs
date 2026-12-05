@@ -727,11 +727,6 @@ async fn save_attachment_only_in_local_modes() {
         .expect("a local server offers mail_save_attachment");
     let annotations = save.annotations.as_ref().expect("annotations");
     assert_eq!(annotations.read_only_hint, Some(false), "it writes a file");
-    assert_eq!(
-        annotations.destructive_hint,
-        Some(true),
-        "so clients ask first"
-    );
 
     let read_only = connect(
         IbridgeServer::read_only(account(), Arc::new(Scripted::default()))

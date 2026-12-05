@@ -1116,3 +1116,102 @@ async fn an_unknown_prompt_or_a_bad_argument_is_invalid_params() {
         "no argument value in the error: {wire}"
     );
 }
+
+/// `server` lists and serves exactly the `offered` prompts, and none of them names a tool
+/// it does not offer.
+async fn assert_offers_prompts(
+    mode: &str,
+    server: IbridgeServer<Scripted, NoCalendar, NoContacts>,
+    offered: &[&str],
+) {
+    // Every required argument of every prompt, so each one can be fetched.
+    let arguments = json!({
+        "sender": "x", "message": "x", "reply": "x", "title": "x", "when": "x",
+        "name": "x", "field": "x", "value": "x", "guests": "x",
+    });
+    let full = with_every_service().await;
+    let every_tool = tool_names(&full).await;
+    let client = connect(server).await;
+    let tools = tool_names(&client).await;
+    let listed: Vec<String> = client
+        .list_all_prompts()
+        .await
+        .expect("list prompts")
+        .into_iter()
+        .map(|prompt| prompt.name)
+        .collect();
+    assert_eq!(listed, offered, "{mode}");
+    for prompt in full.list_all_prompts().await.expect("list prompts") {
+        let got = client
+            .get_prompt(prompt_request(&prompt.name, arguments.clone()))
+            .await;
+        if !offered.contains(&prompt.name.as_str()) {
+            invalid_params(got.expect_err("a hidden prompt cannot be fetched"));
+            continue;
+        }
+        let got = got.unwrap_or_else(|error| panic!("{mode} {}: {error}", prompt.name));
+        let text = prompt_text(&got);
+        for tool in &every_tool {
+            assert!(
+                !text.contains(tool.as_str()) || tools.contains(tool),
+                "{mode}: {} names {tool}, which is not offered",
+                prompt.name
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_prompts_whose_tools_are_all_offered_are_listed_or_served() {
+    let server = || {
+        IbridgeServer::read_write(account(), Arc::new(Scripted::default()))
+            .with_calendar(Arc::new(NoCalendar))
+            .with_contacts(Arc::new(NoContacts))
+    };
+    let read_only = IbridgeServer::read_only(account(), Arc::new(Scripted::default()))
+        .with_calendar(Arc::new(NoCalendar))
+        .with_contacts(Arc::new(NoContacts));
+    assert_offers_prompts(
+        "read only",
+        read_only,
+        &[
+            "look_up_contact",
+            "review_upcoming_week",
+            "summarize_recent_mail",
+        ],
+    )
+    .await;
+    assert_offers_prompts(
+        "without mail",
+        server().without_mail(),
+        &[
+            "look_up_contact",
+            "review_upcoming_week",
+            "schedule_event_with_guests",
+            "update_contact",
+        ],
+    )
+    .await;
+    assert_offers_prompts(
+        "without calendar",
+        server().without_calendar(),
+        &[
+            "look_up_contact",
+            "reply_to_message",
+            "summarize_recent_mail",
+            "update_contact",
+        ],
+    )
+    .await;
+    assert_offers_prompts(
+        "without contacts",
+        server().without_contacts(),
+        &[
+            "reply_to_message",
+            "review_upcoming_week",
+            "schedule_event_with_guests",
+            "summarize_recent_mail",
+        ],
+    )
+    .await;
+}

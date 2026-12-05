@@ -15,6 +15,34 @@ use serde::Deserialize;
 use crate::handler::IbridgeServer;
 use crate::mail_api::MailApi;
 
+/// Each prompt with every tool its message names. A server offers a prompt only when it
+/// offers all of them, so read-only mode and a service that is off hide prompts as they hide
+/// tools.
+pub(crate) const PROMPT_TOOLS: &[(&str, &[&str])] = &[
+    (
+        "summarize_recent_mail",
+        &["mail_search", "mail_get_message"],
+    ),
+    (
+        "reply_to_message",
+        &["mail_search", "mail_get_message", "mail_send"],
+    ),
+    ("review_upcoming_week", &["calendar_list_events"]),
+    (
+        "schedule_event_with_guests",
+        &[
+            "calendar_list_calendars",
+            "calendar_list_events",
+            "calendar_create_event",
+        ],
+    ),
+    ("look_up_contact", &["contacts_search", "contacts_get"]),
+    (
+        "update_contact",
+        &["contacts_search", "contacts_get", "contacts_update"],
+    ),
+];
+
 /// Whose mail to summarize, and how far back to look.
 #[derive(Debug, Deserialize, JsonSchema)]
 struct SummarizeRecentMailArgs {

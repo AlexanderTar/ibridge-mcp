@@ -13,6 +13,7 @@ use ibridge_core::{
     native_kind,
 };
 use rmcp::handler::server::prompt::PromptContext;
+use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -38,6 +39,7 @@ use crate::dto::{
 use crate::error_map::{MappedError, map_core_error};
 use crate::failure_log::{CallContext, logged_for, tool_label};
 use crate::mail_api::{MailApi, MailDest, Unsubscribed};
+use crate::prompts::PROMPT_TOOLS;
 use crate::sanitize::strip_hidden;
 use crate::save::{safe_name, save_unique};
 
@@ -118,7 +120,8 @@ enum Access {
 /// At most four tool calls run at once. A read-only server omits write tools
 /// from the tool list and rejects a direct write call. Calendar and reminders
 /// tools appear once [`IbridgeServer::with_calendar`] gives the server a backend,
-/// and contacts tools once [`IbridgeServer::with_contacts`] does.
+/// and contacts tools once [`IbridgeServer::with_contacts`] does. A prompt is listed
+/// only when every tool it names is.
 pub struct IbridgeServer<M, C = NoCalendar, K = NoContacts> {
     access: Access,
     account: AccountSnapshot,
@@ -315,6 +318,22 @@ where
     #[must_use]
     pub fn tools(&self) -> Vec<Tool> {
         self.router.list_all()
+    }
+
+    /// The prompts whose tools are all offered.
+    fn offered_prompts(&self) -> PromptRouter<Self>
+    where
+        M: MailApi + Send + Sync + 'static,
+        C: CalendarProvider + RemindersProvider + Send + Sync + 'static,
+        K: ContactsProvider + Send + Sync + 'static,
+    {
+        let mut prompts = Self::prompt_router();
+        for (prompt, tools) in PROMPT_TOOLS {
+            if !tools.iter().all(|tool| self.router.has_route(tool)) {
+                prompts.remove_route(prompt);
+            }
+        }
+        prompts
     }
 
     fn build(
@@ -1205,7 +1224,7 @@ where
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
-        let mut listed = ListPromptsResult::with_all_items(Self::prompt_router().list_all());
+        let mut listed = ListPromptsResult::with_all_items(self.offered_prompts().list_all());
         // The same cache hints the generated tool list carries.
         if context
             .protocol_version()
@@ -1223,7 +1242,7 @@ where
         request: GetPromptRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, ErrorData> {
-        let prompts = Self::prompt_router();
+        let prompts = self.offered_prompts();
         if !prompts.has_route(&request.name) {
             return Err(ErrorData::invalid_params(
                 "unknown prompt; prompts/list names the ones offered",

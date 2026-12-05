@@ -305,3 +305,40 @@ async fn hosted_tools_list_lacks_save_attachment() {
         "a hosted server never writes files: {names:?}"
     );
 }
+
+#[tokio::test]
+async fn hosted_serves_the_prompts() {
+    let imap = FakeImap::spawn(FakeScript::default());
+    let app = hosted(&imap).await;
+    let bearer = sign_in(&app, "ada@icloud.com", PASSWORD).await;
+
+    let listing = send(&app, rpc_request(&bearer, "prompts/list", None, json!({}))).await;
+    assert_eq!(listing.status, StatusCode::OK, "{}", listing.text);
+    let prompts = listing.json();
+    let names: Vec<&str> = prompts["result"]["prompts"]
+        .as_array()
+        .expect("a prompt list")
+        .iter()
+        .filter_map(|prompt| prompt["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"look_up_contact") && names.contains(&"update_contact"),
+        "a read-write grant sees read and write prompts: {names:?}"
+    );
+
+    let got = send(
+        &app,
+        rpc_request(
+            &bearer,
+            "prompts/get",
+            Some("look_up_contact"),
+            json!({"name": "look_up_contact", "arguments": {"name": "Jordan Lee"}}),
+        ),
+    )
+    .await;
+    let message = got.json();
+    let text = message["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a prompt message: {message}"));
+    assert!(text.contains("Jordan Lee"), "{text}");
+}

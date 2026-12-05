@@ -15,8 +15,9 @@ use ibridge_server::{log_failure, log_failure_kind};
 use rmcp::RoleServer;
 use rmcp::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData, Icon,
-    ListToolsResult, PaginatedRequestParams, ServerConfig,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
+    GetPromptRequestParams, GetPromptResponse, Icon, ListPromptsResult, ListToolsResult,
+    PaginatedRequestParams, ServerConfig,
 };
 use rmcp::service::RequestContext;
 
@@ -162,6 +163,28 @@ impl<P: ServerSource> ServerHandler for HostedHandler<P> {
     ) -> Result<ListToolsResult, ErrorData> {
         let (servers, scope) = self.server_for(&context)?;
         servers.for_scope(scope).list_tools(request, context).await
+    }
+
+    // Like the tool list, prompts need no plan: they are static text.
+    async fn list_prompts(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        let (servers, scope) = self.server_for(&context)?;
+        servers
+            .for_scope(scope)
+            .list_prompts(request, context)
+            .await
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        let (servers, scope) = self.server_for(&context)?;
+        servers.for_scope(scope).get_prompt(request, context).await
     }
 
     async fn call_tool(

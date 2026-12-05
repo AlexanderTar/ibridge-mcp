@@ -68,6 +68,10 @@ The product is "iBridge" in README and docs prose; lowercase `ibridge` is only f
 
 Never put an IMAP session back in the pool after a reply the parser rejected or a `Network` error: async-imap ends the stream for good, and `Session::noop()` still returns `Ok`. End every leased call with `lease.settle(result)`, run commands with `lease.run`, and never print the parse error text (it holds mail content). See "IMAP pool" in `docs/local-development.md`.
 
+## Temporary files in tests
+
+Never name a temporary path by the time or the process id; nextest runs tests in parallel processes and they collide. Use `tempfile`. See "Temporary files in tests" in `docs/local-development.md`.
+
 ## Platform code
 
 All `cfg(target_os)` code lives under a `platform/` module path.

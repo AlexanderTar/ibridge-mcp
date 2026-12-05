@@ -56,6 +56,24 @@ Traps:
 - `--stress-count` runs the whole filtered set each iteration. A failure's name tells which test; do not assume it is the one named in CI. The rotation test failed too.
 - A fixed `std::thread::sleep` in a test is also a guess, not a fix. Wait for the signal.
 
+## Temporary files in tests
+
+Never name a temporary path by the time or the process id. Use `tempfile` (`tempfile::tempdir()` or `NamedTempFile`), which creates the path exclusively and removes it on drop. It is a workspace dependency; add `tempfile.workspace = true` to the crate's `[dev-dependencies]` if it is not there.
+
+Why: nextest runs each test in its own process, many at once, and the system clock is coarser than its nanosecond unit suggests (macOS moves in whole microseconds). Two processes can read the same value. `create_dir_all` then succeeds for both, and they share one directory. The store tests in `crates/ibridge-hosted/src/store/mod.rs` named theirs `ibridge-store-<nanos>` and failed this way, with `table accounts already exists`.
+
+Find a collision by repeating the tests:
+
+```sh
+cargo nextest run -p ibridge-hosted -E 'test(/store::tests/)' --stress-count 100
+```
+
+Traps:
+
+- It looks like a broken migration. The error comes from whichever test lost the race, so the failing test changes between runs. Check how the path is named before reading the schema code.
+- One run usually passes. The failure above first showed on iteration 53.
+- A counter in a `static` does not help: each test is a separate process.
+
 ## IMAP pool: never reuse a session whose stream ended
 
 **Cause.** When async-imap's parser rejects a reply line, it ends that connection's stream for good: `ImapStream` sets `read_closed` and every later read returns `None` (`imap_stream.rs`, `poll_next`). `run_checked` reports this as `Ok(Checked { unparsed: true })`, so a search that hits one unreadable message returns normally with `warnings` set. If the caller then puts the session back in the pool, every later call on that account fails at once. `select` and `status` return default values on an ended stream, not errors, so a search then fails with `Protocol` (no `UIDVALIDITY`) and a mailbox list fails with `Network`. The client sees a bare "internal error" until the connection is dropped, and an agent that polls mail keeps it alive.

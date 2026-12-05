@@ -5,6 +5,7 @@
 mod account;
 mod calendar_dto;
 mod calendar_tools;
+mod completions;
 mod contacts_dto;
 mod contacts_tools;
 mod download;

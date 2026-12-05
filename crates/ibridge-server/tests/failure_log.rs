@@ -5,8 +5,9 @@
 //! in-memory transport; the tests run on one thread, so a thread-local subscriber sees the
 //! server task's events.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+mod capture;
+
+use std::sync::Arc;
 
 use ibridge_core::{
     AppleId, CoreError, Draft, FlagChange, MailSearch, Mailbox, MessageId, Uid, encode,
@@ -18,10 +19,10 @@ use ibridge_server::{
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
-use tracing::field::{Field, Visit};
-use tracing::{Event, Level, Subscriber};
-use tracing_subscriber::Layer;
-use tracing_subscriber::layer::{Context, SubscriberExt as _};
+use tracing::Level;
+use tracing_subscriber::layer::SubscriberExt as _;
+
+use crate::capture::{Capture, Logged};
 
 /// A backend whose every call fails with one error.
 struct Failing(CoreError);
@@ -64,59 +65,6 @@ impl MailApi for Failing {
     }
     async fn set_flags(&self, _id: &MessageId, _flags: &FlagChange) -> Result<(), CoreError> {
         Err(self.0.clone())
-    }
-}
-
-/// One logged event: its level and every field, as text.
-#[derive(Debug, Clone)]
-struct Logged {
-    level: Level,
-    target: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Default)]
-struct Fields(BTreeMap<String, String>);
-
-impl Visit for Fields {
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().to_owned(), format!("{value:?}"));
-    }
-}
-
-#[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<Logged>>>);
-
-impl<S: Subscriber> Layer<S> for Capture {
-    fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(Logged {
-                level: *event.metadata().level(),
-                target: event.metadata().target().to_owned(),
-                fields: fields.0,
-            });
-    }
-}
-
-impl Capture {
-    /// The events our own crates logged. `rmcp` logs requests at debug and trace; the hosted
-    /// subscriber holds every crate but ours to `warn` (see `ibridge-hosted`'s `logging`).
-    fn events(&self) -> Vec<Logged> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|event| event.target.starts_with("ibridge"))
-            .cloned()
-            .collect()
     }
 }
 

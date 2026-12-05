@@ -32,6 +32,7 @@ ibridge-testkit.workspace = true
 insta.workspace = true
 rmcp = { workspace = true, features = ["client"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
 
 [lints]

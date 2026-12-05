@@ -17,9 +17,10 @@ use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CacheScope, CallToolResult, ContentBlock, ErrorData, GetPromptRequestParams, GetPromptResponse,
-    Icon, Implementation, ListPromptsResult, PaginatedRequestParams, ProtocolVersion,
-    ResourceContents, ServerCapabilities, ServerConfig, Tool,
+    CacheScope, CallToolResult, CompleteRequestParams, CompleteResult, ContentBlock, ErrorData,
+    GetPromptRequestParams, GetPromptResponse, Icon, Implementation, ListPromptsResult,
+    PaginatedRequestParams, ProtocolVersion, ResourceContents, ServerCapabilities, ServerConfig,
+    Tool,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
@@ -27,6 +28,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::account::{AccountSnapshot, ServiceStatus};
 use crate::calendar_tools::{CALENDAR_TOOLS, CALENDAR_WRITE_TOOLS, NoCalendar};
+use crate::completions::RecentNames;
 use crate::contacts_tools::{CONTACTS_TOOLS, CONTACTS_WRITE_TOOLS, NoContacts};
 use crate::download::DownloadOffers;
 use crate::dto::{
@@ -127,7 +129,7 @@ pub struct IbridgeServer<M, C = NoCalendar, K = NoContacts> {
     account: AccountSnapshot,
     /// What failure logs call the account, when the address is not to be derived from it.
     log_ref: Option<Arc<str>>,
-    mail: Arc<M>,
+    pub(crate) mail: Arc<M>,
     pub(crate) calendar: Arc<C>,
     pub(crate) contacts: Arc<K>,
     mail_tools: Tools,
@@ -136,6 +138,8 @@ pub struct IbridgeServer<M, C = NoCalendar, K = NoContacts> {
     downloads: Option<Arc<Path>>,
     offers: Option<Arc<dyn DownloadOffers>>,
     gate: Arc<Semaphore>,
+    /// What prompt argument completions last read.
+    pub(crate) recent: Arc<RecentNames>,
     router: ToolRouter<Self>,
 }
 
@@ -163,6 +167,7 @@ impl<M, C, K> Clone for IbridgeServer<M, C, K> {
             downloads: self.downloads.clone(),
             offers: self.offers.clone(),
             gate: Arc::clone(&self.gate),
+            recent: Arc::clone(&self.recent),
             router: self.router.clone(),
         }
     }
@@ -320,6 +325,30 @@ where
         self.router.list_all()
     }
 
+    /// Whether the tool is listed.
+    pub(crate) fn offers_tool(&self, name: &str) -> bool {
+        self.router.has_route(name)
+    }
+
+    /// Whether the prompt is listed: every tool it names is.
+    pub(crate) fn offers_prompt(&self, name: &str) -> bool {
+        PROMPT_TOOLS.iter().any(|(prompt, tools)| {
+            *prompt == name && tools.iter().all(|tool| self.offers_tool(tool))
+        })
+    }
+
+    /// Logs a completion whose names iCloud did not give. `prompt` and `argument` are this
+    /// server's own names, never the caller's text.
+    pub(crate) fn log_completion_failure(
+        &self,
+        prompt: &'static str,
+        argument: &'static str,
+        error: &CoreError,
+    ) {
+        CallContext::new(&self.account.apple_id, self.log_ref.as_deref(), None, None)
+            .completion_failed(prompt, argument, error.kind());
+    }
+
     /// The prompts whose tools are all offered.
     fn offered_prompts(&self) -> PromptRouter<Self>
     where
@@ -328,8 +357,8 @@ where
         K: ContactsProvider + Send + Sync + 'static,
     {
         let mut prompts = Self::prompt_router();
-        for (prompt, tools) in PROMPT_TOOLS {
-            if !tools.iter().all(|tool| self.router.has_route(tool)) {
+        for (prompt, _) in PROMPT_TOOLS {
+            if !self.offers_prompt(prompt) {
                 prompts.remove_route(prompt);
             }
         }
@@ -403,6 +432,7 @@ where
             downloads,
             offers,
             gate: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+            recent: Arc::default(),
             router,
         }
     }
@@ -1266,6 +1296,7 @@ where
         let mut capabilities = ServerCapabilities::builder()
             .enable_tools()
             .enable_prompts()
+            .enable_completions()
             .build();
         // The set of prompts never changes while a session is open.
         if let Some(prompts) = capabilities.prompts.as_mut() {
@@ -1274,6 +1305,14 @@ where
         ServerConfig::new(capabilities).with_server_info(
             Implementation::new("ibridge", env!("CARGO_PKG_VERSION")).with_icons(site_icons()),
         )
+    }
+
+    async fn complete(
+        &self,
+        request: CompleteRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CompleteResult, ErrorData> {
+        Ok(CompleteResult::new(self.suggestions(&request).await?))
     }
 
     async fn list_prompts(

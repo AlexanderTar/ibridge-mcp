@@ -15,9 +15,9 @@ use ibridge_server::{log_failure, log_failure_kind};
 use rmcp::RoleServer;
 use rmcp::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
-    GetPromptRequestParams, GetPromptResponse, Icon, ListPromptsResult, ListToolsResult,
-    PaginatedRequestParams, ServerConfig,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CompleteRequestParams, CompleteResult,
+    ContentBlock, ErrorData, GetPromptRequestParams, GetPromptResponse, Icon, ListPromptsResult,
+    ListToolsResult, PaginatedRequestParams, ServerConfig,
 };
 use rmcp::service::RequestContext;
 
@@ -185,6 +185,20 @@ impl<P: ServerSource> ServerHandler for HostedHandler<P> {
     ) -> Result<GetPromptResponse, ErrorData> {
         let (servers, scope) = self.server_for(&context)?;
         servers.for_scope(scope).get_prompt(request, context).await
+    }
+
+    // Suggestions read the account, so like a tool call they need a plan. Without one there
+    // is nothing to suggest.
+    async fn complete(
+        &self,
+        request: CompleteRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CompleteResult, ErrorData> {
+        if call_auth(&context)?.access() == Access::Denied {
+            return Ok(CompleteResult::default());
+        }
+        let (servers, scope) = self.server_for(&context)?;
+        servers.for_scope(scope).complete(request, context).await
     }
 
     async fn call_tool(

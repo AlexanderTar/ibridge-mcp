@@ -29,9 +29,9 @@ use ibridge_server::{AccountSnapshot, IbridgeServer, MailApi, ServiceStatus, log
 use rmcp::RoleServer;
 use rmcp::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
-    GetPromptRequestParams, GetPromptResponse, ListPromptsResult, ListToolsResult,
-    PaginatedRequestParams, ServerConfig,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CompleteRequestParams, CompleteResult,
+    ContentBlock, ErrorData, GetPromptRequestParams, GetPromptResponse, ListPromptsResult,
+    ListToolsResult, PaginatedRequestParams, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use tokio::sync::Semaphore;
@@ -137,22 +137,29 @@ pub struct Account<S> {
 }
 
 impl Watch {
-    /// A call's login was refused. Counts it against the grant, and tells the user where to reconnect.
-    async fn rejected(
+    /// Counts a refused or accepted login of a request against or for the grant.
+    async fn count(&self, gate: &Gate, grant: GrantId, log: &LoginLog) {
+        // A store fault must neither hide the auth error the caller needs to see, nor fail
+        // a call that worked.
+        if log.rejected() && !log.accepted() {
+            if self
+                .store
+                .note_auth_failure(grant, (self.clock)())
+                .await
+                .unwrap_or(false)
+            {
+                (gate.evict)();
+            }
+        } else if log.accepted() {
+            let _ = self.store.note_auth_success(grant).await;
+        }
+    }
+
+    /// Tells the user of a call whose login was refused where to reconnect.
+    fn reconnect_hint(
         &self,
-        gate: &Gate,
-        grant: GrantId,
         result: Result<CallToolResponse, ErrorData>,
     ) -> Result<CallToolResponse, ErrorData> {
-        // A store fault must not hide the auth error the caller needs to see.
-        if self
-            .store
-            .note_auth_failure(grant, (self.clock)())
-            .await
-            .unwrap_or(false)
-        {
-            (gate.evict)();
-        }
         match result {
             Ok(CallToolResponse::Complete(done)) if done.is_error == Some(true) => {
                 Ok(CallToolResponse::Complete(CallToolResult::error(vec![
@@ -176,6 +183,32 @@ impl std::fmt::Debug for Watch {
 impl std::fmt::Debug for Gate {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("Gate").finish_non_exhaustive()
+    }
+}
+
+impl<S: ServerHandler> Account<S> {
+    /// Runs `request`, which may read the account: one of the account's four at once, with
+    /// the call's own password visible to the providers and its login counted. Also says
+    /// whether the login was refused.
+    async fn with_login<T>(
+        &self,
+        call: &CallAuth,
+        request: impl Future<Output = T>,
+    ) -> Result<(T, bool), ErrorData> {
+        let (credentials, grant) = (Arc::clone(call.credentials()), call.grant());
+        let _permit = self
+            .gate
+            .permits
+            .acquire()
+            .await
+            .map_err(|_| ErrorData::internal_error("internal error", None))?;
+        // The password is visible to the providers for this call, and to nothing after it.
+        let log = Arc::new(LoginLog::new());
+        let result =
+            with_call_credentials(credentials, Arc::clone(&log), with_grant(grant, request)).await;
+        self.gate.touch();
+        self.watch.count(&self.gate, grant, &log).await;
+        Ok((result, log.rejected() && !log.accepted()))
     }
 }
 
@@ -220,30 +253,27 @@ impl<S: ServerHandler> ServerHandler for Account<S> {
             log_failure(&tool, &error);
             error
         };
-        let call = call_auth(&context).map_err(refused)?;
-        let (credentials, grant) = (Arc::clone(call.credentials()), call.grant());
-        let _permit = self
-            .gate
-            .permits
-            .acquire()
+        let call = call_auth(&context).map_err(refused)?.clone();
+        let (result, login_refused) = self
+            .with_login(&call, self.inner.call_tool(request, context))
             .await
-            .map_err(|_| ErrorData::internal_error("internal error", None))
             .map_err(refused)?;
-        // The password is visible to the providers for this call, and to nothing after it.
-        let log = Arc::new(LoginLog::new());
-        let mut result = with_call_credentials(
-            credentials,
-            Arc::clone(&log),
-            with_grant(grant, self.inner.call_tool(request, context)),
-        )
-        .await;
-        self.gate.touch();
-        if log.rejected() && !log.accepted() {
-            result = self.watch.rejected(&self.gate, grant, result).await;
-        } else if log.accepted() {
-            // A store fault must not fail a call that worked.
-            let _ = self.watch.store.note_auth_success(grant).await;
+        if login_refused {
+            self.watch.reconnect_hint(result)
+        } else {
+            result
         }
+    }
+
+    async fn complete(
+        &self,
+        request: CompleteRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CompleteResult, ErrorData> {
+        let call = call_auth(&context)?.clone();
+        let (result, _login_refused) = self
+            .with_login(&call, self.inner.complete(request, context))
+            .await?;
         result
     }
 }
@@ -502,6 +532,7 @@ mod tests {
     use crate::oauth::{Access, OAuthConfig};
     use crate::server::mcp_router;
     use crate::store::{Scope, Store};
+    use crate::test_app::{completion_request, send};
 
     const ACCOUNT_URL: &str = "https://ibridge.example/account";
     const METADATA: &str = "https://ibridge.example/.well-known/oauth-protected-resource/mcp";
@@ -799,6 +830,14 @@ mod tests {
         app.clone().oneshot(request).await.expect("response")
     }
 
+    /// Asks for mailbox suggestions and returns the suggested values.
+    async fn mailbox_suggestions(app: &Router, bearer: &str) -> Value {
+        let reply = send(app, completion_request(bearer)).await;
+        let message: Value = serde_json::from_str(&reply.text)
+            .unwrap_or_else(|error| panic!("a JSON reply, got {}: {error}", reply.text));
+        message["result"]["completion"]["values"].clone()
+    }
+
     fn succeeded(message: &Value) -> bool {
         message.get("error").is_none() && message["result"]["isError"] != json!(true)
     }
@@ -820,6 +859,85 @@ mod tests {
             "both grants of one account share a pooled IMAP connection"
         );
         assert_eq!(rig.fake.login_count(), 1, "the second call does not log in");
+    }
+
+    #[tokio::test]
+    async fn a_completion_reads_the_mailboxes_with_the_calls_own_credential() {
+        let script = FakeScript {
+            accepts_password: Some("pw-current".to_owned()),
+            ..FakeScript::default()
+        };
+        let rig = rig(script, None, Duration::from_mins(5)).await;
+        let current = token(&rig.store, "ada@icloud.com", "pw-current", Scope::Read).await;
+
+        let values = mailbox_suggestions(&rig.app, &current).await;
+        assert!(
+            values
+                .as_array()
+                .is_some_and(|names| names.contains(&json!("INBOX"))),
+            "{values}"
+        );
+        assert_eq!(rig.fake.login_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_completion_waits_for_the_accounts_four_calls() {
+        let hold = Arc::new(Hold {
+            gate: Semaphore::new(0),
+            in_flight: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+        });
+        let rig = rig(
+            FakeScript::default(),
+            Some(Arc::clone(&hold)),
+            Duration::from_mins(5),
+        )
+        .await;
+        let read_only = token(&rig.store, "ada@icloud.com", "pw-1", Scope::Read).await;
+        let read_write = token(&rig.store, "ada@icloud.com", "pw-1", Scope::ReadWrite).await;
+        let mut calls = Vec::new();
+        for _ in 0..4 {
+            let (app, bearer) = (rig.app.clone(), read_write.clone());
+            calls.push(tokio::spawn(
+                async move { list_mailboxes(&app, &bearer).await },
+            ));
+        }
+        for _ in 0..200 {
+            if hold.in_flight.load(Ordering::SeqCst) >= 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The read-only server has its own limit, so only the account's can hold this back.
+        let app = rig.app.clone();
+        let completion = tokio::spawn(async move { mailbox_suggestions(&app, &read_only).await });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            hold.in_flight.load(Ordering::SeqCst),
+            4,
+            "the completion waits"
+        );
+        hold.gate.add_permits(5);
+        for call in calls {
+            call.await.expect("call task");
+        }
+        completion.await.expect("completion task");
+        assert_eq!(hold.peak.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn a_refused_completion_login_counts_toward_revocation() {
+        let (rig, stale, _current) = stale_rig().await;
+
+        assert_eq!(mailbox_suggestions(&rig.app, &stale).await, json!([]));
+        rig.advance(10);
+        let _second = list_mailboxes(&rig.app, &stale).await;
+        rig.advance(10);
+        let _third = list_mailboxes(&rig.app, &stale).await;
+        assert!(
+            !still_open(&rig, &stale).await,
+            "the completion was the first of the three failures"
+        );
     }
 
     #[tokio::test]

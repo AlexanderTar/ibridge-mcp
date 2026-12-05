@@ -27,7 +27,10 @@ pub(crate) const PROMPT_TOOLS: &[(&str, &[&str])] = &[
         "reply_to_message",
         &["mail_search", "mail_get_message", "mail_send"],
     ),
-    ("review_upcoming_week", &["calendar_list_events"]),
+    (
+        "review_upcoming_week",
+        &["calendar_list_calendars", "calendar_list_events"],
+    ),
     (
         "schedule_event_with_guests",
         &[
@@ -50,6 +53,8 @@ struct SummarizeRecentMailArgs {
     sender: String,
     /// How many days back to look. Omit for recent mail.
     days: Option<String>,
+    /// The mailbox to look in. Omit to search the inbox.
+    mailbox: Option<String>,
 }
 
 /// Which message to answer, and the gist of the reply.
@@ -68,6 +73,8 @@ struct ReviewUpcomingWeekArgs {
     week: Option<String>,
     /// A day to find free time on, such as Thursday afternoon.
     focus_day: Option<String>,
+    /// The name of the calendar to look at. Omit for every calendar.
+    calendar: Option<String>,
 }
 
 /// What to book, when, for how long, and with whom.
@@ -81,6 +88,8 @@ struct ScheduleEventWithGuestsArgs {
     duration_minutes: Option<String>,
     /// The guests' email addresses, separated by commas. Omit for no guests.
     guests: Option<String>,
+    /// The name of the calendar to book in. Omit to pick one.
+    calendar: Option<String>,
 }
 
 /// Whose contact entry to look up.
@@ -107,9 +116,12 @@ impl SummarizeRecentMailArgs {
             .days
             .as_ref()
             .map_or_else(String::new, |days| format!(" from the last {days} days"));
+        let mailbox = self.mailbox.as_ref().map_or_else(String::new, |mailbox| {
+            format!(" Search only the mailbox {mailbox}.")
+        });
         format!(
             "Summarize the recent mail from {sender}{window}. Use mail_search to find the \
-             messages and mail_get_message to read them, then give me a short summary.",
+             messages and mail_get_message to read them, then give me a short summary.{mailbox}",
             sender = self.sender,
         )
     }
@@ -135,9 +147,14 @@ impl ReviewUpcomingWeekArgs {
             .focus_day
             .as_ref()
             .map_or_else(String::new, |day| format!(", especially on {day}"));
+        let calendar = self.calendar.as_ref().map_or_else(String::new, |name| {
+            format!(
+                " Look only at the calendar named {name}: calendar_list_calendars gives its id."
+            )
+        });
         format!(
             "Show me what is on my calendar for {week}. Use calendar_list_events, then point \
-             out the meetings and the free time{focus}."
+             out the meetings and the free time{focus}.{calendar}"
         )
     }
 }
@@ -156,11 +173,14 @@ impl ScheduleEventWithGuestsArgs {
                      of them an invitation"
             )
         });
+        let calendar = self.calendar.as_ref().map_or_else(String::new, |name| {
+            format!(" Use the calendar named {name}.")
+        });
         format!(
             "Create an event called {title}, at this time: {when}{duration}. Use \
              calendar_list_calendars to pick a calendar and calendar_list_events to check that \
              the slot is free, and suggest free slots if it is not. Then create it with \
-             calendar_create_event{guests}.",
+             calendar_create_event{guests}.{calendar}",
             title = self.title,
             when = self.when,
         )

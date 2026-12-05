@@ -1064,6 +1064,75 @@ async fn a_prompt_names_its_tools_and_carries_the_arguments() {
     }
 }
 
+/// A mailbox or calendar the caller did not name changes nothing in the message: these are
+/// the messages as they were before those arguments existed.
+#[tokio::test]
+async fn a_prompt_with_no_mailbox_or_calendar_reads_as_it_did_without_them() {
+    let client = with_every_service().await;
+    let cases = [
+        (
+            "summarize_recent_mail",
+            json!({"sender": "Bob"}),
+            "Summarize the recent mail from Bob. Use mail_search to find the messages and mail_get_message to read them, then give me a short summary.",
+        ),
+        (
+            "review_upcoming_week",
+            json!({}),
+            "Show me what is on my calendar for the coming week. Use calendar_list_events, then point out the meetings and the free time.",
+        ),
+        (
+            "schedule_event_with_guests",
+            json!({"title": "Focus time", "when": "Tuesday"}),
+            "Create an event called Focus time, at this time: Tuesday. Use calendar_list_calendars to pick a calendar and calendar_list_events to check that the slot is free, and suggest free slots if it is not. Then create it with calendar_create_event.",
+        ),
+    ];
+    for (name, arguments, expected) in cases {
+        let result = client
+            .get_prompt(prompt_request(name, arguments))
+            .await
+            .unwrap_or_else(|error| panic!("get {name}: {error}"));
+        assert_eq!(prompt_text(&result), expected, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_carries_the_mailbox_or_calendar_it_was_given() {
+    let client = with_every_service().await;
+    let cases: [(&str, serde_json::Value, &str, &[&str]); 3] = [
+        (
+            "summarize_recent_mail",
+            json!({"sender": "Bob", "mailbox": "Projects/Taxes"}),
+            "Projects/Taxes",
+            &["mail_get_message", "mail_search"],
+        ),
+        (
+            "review_upcoming_week",
+            json!({"calendar": "Workouts"}),
+            "Workouts",
+            &["calendar_list_calendars", "calendar_list_events"],
+        ),
+        (
+            "schedule_event_with_guests",
+            json!({"title": "Run", "when": "Tuesday", "calendar": "Workouts"}),
+            "Workouts",
+            &[
+                "calendar_create_event",
+                "calendar_list_calendars",
+                "calendar_list_events",
+            ],
+        ),
+    ];
+    for (name, arguments, value, tools) in cases {
+        let result = client
+            .get_prompt(prompt_request(name, arguments))
+            .await
+            .unwrap_or_else(|error| panic!("get {name}: {error}"));
+        let text = prompt_text(&result);
+        assert!(text.contains(value), "{name} carries {value:?}: {text}");
+        assert_eq!(tools_named(&client, text).await, tools, "{name}: {text}");
+    }
+}
+
 #[tokio::test]
 async fn a_prompt_leaves_out_the_arguments_that_were_not_given() {
     let client = with_every_service().await;

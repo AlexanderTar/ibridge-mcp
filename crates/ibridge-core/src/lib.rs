@@ -17,7 +17,7 @@ pub use calendar::{
 };
 pub use contacts::{
     Contact, ContactDraft, ContactList, ContactQuery, ContactUpdate, ContactsProvider, GroupChange,
-    GroupRef, LabeledValue,
+    GroupRef, LabeledValue, MAX_CONTACT_HITS,
 };
 pub use error::{CoreError, IdError, ParseError};
 pub use ids::{Created, ETag, ResourcePath, decode, decode_resource, encode, encode_resource};

@@ -11,7 +11,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use ibridge_core::{
-    CalendarProvider, ContactQuery, ContactsProvider, CoreError, RemindersProvider,
+    CalendarProvider, ContactQuery, ContactsProvider, CoreError, MAX_CONTACT_HITS,
+    RemindersProvider,
 };
 use rmcp::model::{CompleteRequestParams, CompletionInfo, ErrorData, Reference};
 use tokio::time::Instant;
@@ -24,8 +25,6 @@ use crate::sanitize::strip_hidden;
 const TTL: Duration = Duration::from_secs(60);
 /// The most reads kept at once. A caller picks what is searched for, so this is bounded.
 const MAX_READS: usize = 32;
-/// The most contacts one search returns.
-const SEARCH_LIMIT: u32 = 100;
 
 /// What an argument names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,12 +162,12 @@ where
             Naming::Contact => {
                 let query = ContactQuery {
                     text: search.to_owned(),
-                    limit: SEARCH_LIMIT,
+                    limit: MAX_CONTACT_HITS,
                     include_groups: false,
                 };
                 let found = self.contacts.search(&query).await?.contacts;
                 Names {
-                    whole: u32::try_from(found.len()).is_ok_and(|count| count < SEARCH_LIMIT),
+                    whole: u32::try_from(found.len()).is_ok_and(|count| count < MAX_CONTACT_HITS),
                     all: found
                         .iter()
                         .map(|contact| strip_hidden(&contact.full_name))

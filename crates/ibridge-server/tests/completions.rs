@@ -524,19 +524,34 @@ async fn typing_on_reads_icloud_once_a_minute() {
     assert_eq!(world.calendar_reads.load(Ordering::SeqCst), 2);
 }
 
-#[tokio::test]
-async fn a_search_that_was_cut_short_is_not_narrowed() {
-    let world = Arc::new(World {
-        contacts: (0..150).map(|n| (format!("pal{n:03}"), false)).collect(),
+fn pals(count: u32) -> Arc<World> {
+    Arc::new(World {
+        contacts: (0..count).map(|n| (format!("pal{n:04}"), false)).collect(),
         ..World::default()
-    });
+    })
+}
+
+// A search reads every card, so one that matches more than a page is still read only once.
+#[tokio::test]
+async fn typing_on_past_100_matches_searches_once() {
+    let world = pals(150);
     let client = connect(server(&world)).await;
     complete(&client, "look_up_contact", "name", "pal").await;
-    let got = complete(&client, "look_up_contact", "name", "pal14").await;
+    let got = complete(&client, "look_up_contact", "name", "pal014").await;
+    assert_eq!(got.values.len(), 10, "pal0140 to pal0149: {got:?}");
+    assert_eq!(world.searched(), ["pal"]);
+}
+
+#[tokio::test]
+async fn a_search_that_was_cut_short_is_not_narrowed() {
+    let world = pals(5_050);
+    let client = connect(server(&world)).await;
+    complete(&client, "look_up_contact", "name", "pal").await;
+    let got = complete(&client, "look_up_contact", "name", "pal504").await;
     assert_eq!(
         got.values.len(),
         10,
-        "pal140 to pal149 were past the cut: {got:?}"
+        "pal5040 to pal5049 were past the cut: {got:?}"
     );
 }
 

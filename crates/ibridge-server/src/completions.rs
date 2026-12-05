@@ -4,7 +4,7 @@
 //!
 //! Suggesting never fails: an unknown prompt or argument, a service that is off and an error
 //! from iCloud all give no suggestions. Neither what was typed nor what is suggested is
-//! logged. What was read is kept for a minute, so typing on does not read iCloud per key.
+//! logged. What was read is used again for a minute, so typing on does not read iCloud per key.
 
 use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};

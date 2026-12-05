@@ -115,9 +115,9 @@ pub(crate) struct CallLimit {
 /// Counts the requests an account makes that read it, behind the token check.
 ///
 /// Only `tools/call` and `completion/complete` messages spend the budget, so a client can
-/// still list tools and say who it is when it is out of calls. The count reads the body, so it sits behind
-/// the same size limit as everything else. The key is the account's address, which is
-/// lowercase, so every spelling of it shares one budget.
+/// still list tools and say who it is when it is out of calls. The count reads the body,
+/// so it sits behind the same size limit as everything else. The key is the account's
+/// address, which is lowercase, so every spelling of it shares one budget.
 pub(crate) fn limit_calls(mcp: Router, guards: &Guards) -> Router {
     let limit = Arc::new(CallLimit {
         limiter: Limiter::new(guards.calls_per_minute, Duration::from_mins(1)),
@@ -160,15 +160,15 @@ async fn count_calls(
 
 /// How many messages in `body` spend the budget. Text that is not JSON-RPC counts as one.
 fn counted_in(body: &[u8]) -> usize {
-    let is_call = |message: &Value| {
+    let spends = |message: &Value| {
         matches!(
             message.get("method").and_then(Value::as_str),
             Some("tools/call" | "completion/complete")
         )
     };
     match serde_json::from_slice::<Value>(body) {
-        Ok(Value::Array(batch)) => batch.iter().filter(|message| is_call(message)).count(),
-        Ok(message) => usize::from(is_call(&message)),
+        Ok(Value::Array(batch)) => batch.iter().filter(|message| spends(message)).count(),
+        Ok(message) => usize::from(spends(&message)),
         Err(_) => 1,
     }
 }

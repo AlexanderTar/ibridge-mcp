@@ -12,11 +12,13 @@ use ibridge_core::{
     NativeKind, OneClickFailure, RemindersProvider, Unsubscribe, UnsubscribeMethod, decode, encode,
     native_kind,
 };
+use rmcp::handler::server::prompt::PromptContext;
 use rmcp::handler::server::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CacheScope, CallToolResult, ContentBlock, ErrorData, ListPromptsResult, PaginatedRequestParams,
-    ProtocolVersion, ResourceContents, ServerCapabilities, ServerConfig, Tool,
+    CacheScope, CallToolResult, ContentBlock, ErrorData, GetPromptRequestParams, GetPromptResponse,
+    ListPromptsResult, PaginatedRequestParams, ProtocolVersion, ResourceContents,
+    ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
@@ -1212,6 +1214,27 @@ where
             listed = listed.with_ttl_ms(0).with_cache_scope(CacheScope::Public);
         }
         Ok(listed)
+    }
+
+    // Written out rather than generated: the generated errors quote what the caller sent,
+    // and argument values never reach error text.
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        let prompts = Self::prompt_router();
+        if !prompts.has_route(&request.name) {
+            return Err(ErrorData::invalid_params(
+                "unknown prompt; prompts/list names the ones offered",
+                None,
+            ));
+        }
+        let prompt = PromptContext::new(self, request.name, request.arguments, context);
+        // A prompt cannot fail, so the only error is an argument that could not be read.
+        prompts.get_prompt(prompt).await.map_err(|_| {
+            ErrorData::invalid_params("a required prompt argument is missing or is not text", None)
+        })
     }
 
     async fn call_tool(

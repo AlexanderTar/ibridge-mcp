@@ -14,9 +14,13 @@ use ibridge_server::{
     AccountSnapshot, IbridgeServer, MailApi, MailBody, MailDest, MailHitPage, MailPart, NoCalendar,
     NoContacts, SentMail, ServiceStatus, Unsubscribed,
 };
-use rmcp::model::{CallToolRequestParams, CallToolResult};
-use rmcp::service::RunningService;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResult, ErrorCode, ErrorData, GetPromptRequestParams,
+    GetPromptResult, Role,
+};
+use rmcp::service::{RunningService, ServiceError};
 use rmcp::{RoleClient, ServiceExt};
+use serde_json::json;
 
 /// The one message with an unsubscribe header: one-click, mailto and a link.
 fn unsubscribe_for(id: &MessageId) -> Option<Unsubscribe> {
@@ -938,5 +942,177 @@ async fn prompts_list_with_static_capability() {
         !requires(summarize, "days"),
         "the day window is optional, got {:?}",
         summarize.arguments
+    );
+}
+
+/// A server with every service backed, and a client connected to it.
+async fn with_every_service() -> RunningService<RoleClient, ()> {
+    connect(
+        IbridgeServer::read_write(account(), Arc::new(Scripted::default()))
+            .with_calendar(Arc::new(NoCalendar))
+            .with_contacts(Arc::new(NoContacts)),
+    )
+    .await
+}
+
+fn prompt_request(name: &str, arguments: serde_json::Value) -> GetPromptRequestParams {
+    let serde_json::Value::Object(arguments) = arguments else {
+        panic!("arguments are an object");
+    };
+    GetPromptRequestParams::new(name).with_arguments(arguments)
+}
+
+/// The text of a prompt that must be exactly one message from the user.
+fn prompt_text(result: &GetPromptResult) -> &str {
+    let [message] = result.messages.as_slice() else {
+        panic!("one message, got {:?}", result.messages);
+    };
+    assert_eq!(message.role, Role::User, "a prompt speaks as the user");
+    &message.content.as_text().expect("a text message").text
+}
+
+/// The offered tools a prompt's text names.
+async fn tools_named(client: &RunningService<RoleClient, ()>, text: &str) -> Vec<String> {
+    let mut named: Vec<String> = client
+        .list_all_tools()
+        .await
+        .expect("list tools")
+        .into_iter()
+        .map(|tool| tool.name.into_owned())
+        .filter(|tool| text.contains(tool.as_str()))
+        .collect();
+    named.sort_unstable();
+    named
+}
+
+fn invalid_params(error: ServiceError) -> ErrorData {
+    let ServiceError::McpError(error) = error else {
+        panic!("an MCP error, got {error:?}");
+    };
+    assert_eq!(error.code, ErrorCode::INVALID_PARAMS, "{error:?}");
+    error
+}
+
+#[tokio::test]
+async fn a_prompt_names_its_tools_and_carries_the_arguments() {
+    let client = with_every_service().await;
+    let cases: [(&str, serde_json::Value, &[&str]); 6] = [
+        (
+            "summarize_recent_mail",
+            json!({"sender": "boiler@example.com", "days": "31"}),
+            &["mail_get_message", "mail_search"],
+        ),
+        (
+            "reply_to_message",
+            json!({"message": "the museum trip", "reply": "Maya can go on Friday"}),
+            &["mail_get_message", "mail_search", "mail_send"],
+        ),
+        (
+            "review_upcoming_week",
+            json!({"week": "the week of 9 March", "focus_day": "Thursday afternoon"}),
+            &["calendar_list_events"],
+        ),
+        (
+            "schedule_event_with_guests",
+            json!({
+                "title": "Kickoff",
+                "when": "Monday at 2pm",
+                "duration_minutes": "45",
+                "guests": "jordan@example.com, priya@example.com",
+            }),
+            &[
+                "calendar_create_event",
+                "calendar_list_calendars",
+                "calendar_list_events",
+            ],
+        ),
+        (
+            "look_up_contact",
+            json!({"name": "Jordan Lee"}),
+            &["contacts_get", "contacts_search"],
+        ),
+        (
+            "update_contact",
+            json!({"name": "Priya Shah", "field": "work email", "value": "priya.shah@example.org"}),
+            &["contacts_get", "contacts_search", "contacts_update"],
+        ),
+    ];
+    for (name, arguments, tools) in cases {
+        let result = client
+            .get_prompt(prompt_request(name, arguments.clone()))
+            .await
+            .unwrap_or_else(|error| panic!("get {name}: {error}"));
+        let text = prompt_text(&result);
+        for value in arguments.as_object().expect("an object").values() {
+            let value = value.as_str().expect("a string argument");
+            assert!(text.contains(value), "{name} carries {value:?}: {text}");
+        }
+        assert_eq!(tools_named(&client, text).await, tools, "{name}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_leaves_out_the_arguments_that_were_not_given() {
+    let client = with_every_service().await;
+    let result = client
+        .get_prompt(prompt_request(
+            "schedule_event_with_guests",
+            json!({"title": "Focus time", "when": "Tuesday"}),
+        ))
+        .await
+        .expect("get the prompt");
+    let text = prompt_text(&result);
+    assert!(
+        text.contains("Focus time") && text.contains("Tuesday"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("attendees"),
+        "no guests, so nothing about inviting any: {text}"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_prompt_or_a_bad_argument_is_invalid_params() {
+    let client = with_every_service().await;
+
+    let unknown = client
+        .get_prompt(GetPromptRequestParams::new("no_such_prompt"))
+        .await
+        .expect_err("an unknown prompt");
+    invalid_params(unknown);
+
+    let missing_all = client
+        .get_prompt(GetPromptRequestParams::new("look_up_contact"))
+        .await
+        .expect_err("no arguments at all");
+    invalid_params(missing_all);
+
+    let missing_one = client
+        .get_prompt(prompt_request(
+            "update_contact",
+            json!({"name": "Priya Shah", "value": "secret-value@example.org"}),
+        ))
+        .await
+        .expect_err("a required argument is missing");
+    let error = invalid_params(missing_one);
+    let wire = serde_json::to_string(&error).expect("error json");
+    assert!(
+        !wire.contains("secret-value") && !wire.contains("Priya"),
+        "no argument value in the error: {wire}"
+    );
+
+    let wrong_type = client
+        .get_prompt(prompt_request(
+            "look_up_contact",
+            json!({"name": 5_550_100_199_u64}),
+        ))
+        .await
+        .expect_err("a value that is not text");
+    let error = invalid_params(wrong_type);
+    let wire = serde_json::to_string(&error).expect("error json");
+    assert!(
+        !wire.contains("5550100199"),
+        "no argument value in the error: {wire}"
     );
 }

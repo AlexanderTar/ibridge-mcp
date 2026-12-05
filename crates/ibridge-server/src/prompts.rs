@@ -7,7 +7,7 @@
 
 use ibridge_core::{CalendarProvider, ContactsProvider, RemindersProvider};
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::PromptMessage;
+use rmcp::model::{ContentBlock, PromptMessage, Role};
 use rmcp::{prompt, prompt_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -73,9 +73,108 @@ struct UpdateContactArgs {
     value: String,
 }
 
+impl SummarizeRecentMailArgs {
+    fn text(&self) -> String {
+        let window = self
+            .days
+            .as_ref()
+            .map_or_else(String::new, |days| format!(" from the last {days} days"));
+        format!(
+            "Summarize the recent mail from {sender}{window}. Use mail_search to find the \
+             messages and mail_get_message to read them, then give me a short summary.",
+            sender = self.sender,
+        )
+    }
+}
+
+impl ReplyToMessageArgs {
+    fn text(&self) -> String {
+        format!(
+            "Reply to this message: {message}. Use mail_search to find it and mail_get_message \
+             to read it. Write a reply that says: {reply}. Show me the draft and wait for my \
+             go-ahead, then send it with mail_send, setting reply_to_id to the id of the \
+             message you are replying to.",
+            message = self.message,
+            reply = self.reply,
+        )
+    }
+}
+
+impl ReviewUpcomingWeekArgs {
+    fn text(&self) -> String {
+        let week = self.week.as_deref().unwrap_or("the coming week");
+        let focus = self
+            .focus_day
+            .as_ref()
+            .map_or_else(String::new, |day| format!(", especially on {day}"));
+        format!(
+            "Show me what is on my calendar for {week}. Use calendar_list_events, then point \
+             out the meetings and the free time{focus}."
+        )
+    }
+}
+
+impl ScheduleEventWithGuestsArgs {
+    fn text(&self) -> String {
+        let duration = self
+            .duration_minutes
+            .as_ref()
+            .map_or_else(String::new, |minutes| {
+                format!(", lasting {minutes} minutes")
+            });
+        let guests = self.guests.as_ref().map_or_else(String::new, |guests| {
+            format!(
+                ", with attendees set to these addresses: {guests}. iCloud emails each \
+                     of them an invitation"
+            )
+        });
+        format!(
+            "Create an event called {title}, at this time: {when}{duration}. Use \
+             calendar_list_calendars to pick a calendar and calendar_list_events to check that \
+             the slot is free, and suggest free slots if it is not. Then create it with \
+             calendar_create_event{guests}.",
+            title = self.title,
+            when = self.when,
+        )
+    }
+}
+
+impl LookUpContactArgs {
+    fn text(&self) -> String {
+        format!(
+            "Look up {name} in my contacts. Use contacts_search to find the entry and \
+             contacts_get to read it, then tell me the details.",
+            name = self.name,
+        )
+    }
+}
+
+impl UpdateContactArgs {
+    fn text(&self) -> String {
+        format!(
+            "In my contacts, change this for {name}: {field}. The new value is {value}. Use \
+             contacts_search to find the contact and contacts_get to read the current entry, \
+             then call contacts_update with its id and etag. contacts_update replaces the \
+             whole list of emails or phones, so send the ones that stay as well.",
+            name = self.name,
+            field = self.field,
+            value = self.value,
+        )
+    }
+}
+
+/// A prompt is one message from the user.
+fn user_message(text: String) -> Vec<PromptMessage> {
+    vec![PromptMessage::new(Role::User, ContentBlock::text(text))]
+}
+
 #[expect(
     missing_docs,
     reason = "the prompt macro generates an undocumented public function per prompt"
+)]
+#[expect(
+    clippy::unused_self,
+    reason = "the prompt router calls each prompt as a method"
 )]
 #[prompt_router(vis = "pub(crate)")]
 impl<M, C, K> IbridgeServer<M, C, K>
@@ -89,7 +188,7 @@ where
         &self,
         Parameters(args): Parameters<SummarizeRecentMailArgs>,
     ) -> Vec<PromptMessage> {
-        Vec::new()
+        user_message(args.text())
     }
 
     #[prompt(description = "Replies to a message, showing the draft before sending.")]
@@ -97,7 +196,7 @@ where
         &self,
         Parameters(args): Parameters<ReplyToMessageArgs>,
     ) -> Vec<PromptMessage> {
-        Vec::new()
+        user_message(args.text())
     }
 
     #[prompt(description = "Shows one week of the calendar and the free time in it.")]
@@ -105,7 +204,7 @@ where
         &self,
         Parameters(args): Parameters<ReviewUpcomingWeekArgs>,
     ) -> Vec<PromptMessage> {
-        Vec::new()
+        user_message(args.text())
     }
 
     #[prompt(description = "Finds a free slot and creates an event with guests.")]
@@ -113,7 +212,7 @@ where
         &self,
         Parameters(args): Parameters<ScheduleEventWithGuestsArgs>,
     ) -> Vec<PromptMessage> {
-        Vec::new()
+        user_message(args.text())
     }
 
     #[prompt(description = "Looks up one contact.")]
@@ -121,7 +220,7 @@ where
         &self,
         Parameters(args): Parameters<LookUpContactArgs>,
     ) -> Vec<PromptMessage> {
-        Vec::new()
+        user_message(args.text())
     }
 
     #[prompt(description = "Changes an email address or phone number of a contact.")]
@@ -129,6 +228,6 @@ where
         &self,
         Parameters(args): Parameters<UpdateContactArgs>,
     ) -> Vec<PromptMessage> {
-        Vec::new()
+        user_message(args.text())
     }
 }

@@ -12,14 +12,23 @@ use ibridge_core::{
     NativeKind, OneClickFailure, RemindersProvider, Unsubscribe, UnsubscribeMethod, decode, encode,
     native_kind,
 };
+use rmcp::handler::server::prompt::PromptContext;
+use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, ErrorData, ResourceContents, Tool};
+use rmcp::model::{
+    CacheScope, CallToolResult, CompleteRequestParams, CompleteResult, ContentBlock, ErrorData,
+    GetPromptRequestParams, GetPromptResponse, Icon, Implementation, ListPromptsResult,
+    PaginatedRequestParams, ProtocolVersion, ResourceContents, ServerCapabilities, ServerConfig,
+    Tool,
+};
+use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::account::{AccountSnapshot, ServiceStatus};
 use crate::calendar_tools::{CALENDAR_TOOLS, CALENDAR_WRITE_TOOLS, NoCalendar};
+use crate::completions::RecentNames;
 use crate::contacts_tools::{CONTACTS_TOOLS, CONTACTS_WRITE_TOOLS, NoContacts};
 use crate::download::DownloadOffers;
 use crate::dto::{
@@ -32,6 +41,7 @@ use crate::dto::{
 use crate::error_map::{MappedError, map_core_error};
 use crate::failure_log::{CallContext, logged_for, tool_label};
 use crate::mail_api::{MailApi, MailDest, Unsubscribed};
+use crate::prompts::PROMPT_TOOLS;
 use crate::sanitize::strip_hidden;
 use crate::save::{safe_name, save_unique};
 
@@ -112,13 +122,14 @@ enum Access {
 /// At most four tool calls run at once. A read-only server omits write tools
 /// from the tool list and rejects a direct write call. Calendar and reminders
 /// tools appear once [`IbridgeServer::with_calendar`] gives the server a backend,
-/// and contacts tools once [`IbridgeServer::with_contacts`] does.
+/// and contacts tools once [`IbridgeServer::with_contacts`] does. A prompt is listed
+/// only when every tool it names is.
 pub struct IbridgeServer<M, C = NoCalendar, K = NoContacts> {
     access: Access,
     account: AccountSnapshot,
     /// What failure logs call the account, when the address is not to be derived from it.
     log_ref: Option<Arc<str>>,
-    mail: Arc<M>,
+    pub(crate) mail: Arc<M>,
     pub(crate) calendar: Arc<C>,
     pub(crate) contacts: Arc<K>,
     mail_tools: Tools,
@@ -127,6 +138,8 @@ pub struct IbridgeServer<M, C = NoCalendar, K = NoContacts> {
     downloads: Option<Arc<Path>>,
     offers: Option<Arc<dyn DownloadOffers>>,
     gate: Arc<Semaphore>,
+    /// What prompt argument completions last read.
+    pub(crate) recent: Arc<RecentNames>,
     router: ToolRouter<Self>,
 }
 
@@ -154,6 +167,7 @@ impl<M, C, K> Clone for IbridgeServer<M, C, K> {
             downloads: self.downloads.clone(),
             offers: self.offers.clone(),
             gate: Arc::clone(&self.gate),
+            recent: Arc::clone(&self.recent),
             router: self.router.clone(),
         }
     }
@@ -311,6 +325,46 @@ where
         self.router.list_all()
     }
 
+    /// Whether the tool is listed.
+    pub(crate) fn offers_tool(&self, name: &str) -> bool {
+        self.router.has_route(name)
+    }
+
+    /// Whether the prompt is listed: every tool it names is.
+    pub(crate) fn offers_prompt(&self, name: &str) -> bool {
+        PROMPT_TOOLS.iter().any(|(prompt, tools)| {
+            *prompt == name && tools.iter().all(|tool| self.offers_tool(tool))
+        })
+    }
+
+    /// Logs a completion whose names iCloud did not give. `prompt` and `argument` are this
+    /// server's own names, never the caller's text.
+    pub(crate) fn log_completion_failure(
+        &self,
+        prompt: &'static str,
+        argument: &'static str,
+        error: &CoreError,
+    ) {
+        CallContext::new(&self.account.apple_id, self.log_ref.as_deref(), None, None)
+            .completion_failed(prompt, argument, error.kind());
+    }
+
+    /// The prompts whose tools are all offered.
+    fn offered_prompts(&self) -> PromptRouter<Self>
+    where
+        M: MailApi + Send + Sync + 'static,
+        C: CalendarProvider + RemindersProvider + Send + Sync + 'static,
+        K: ContactsProvider + Send + Sync + 'static,
+    {
+        let mut prompts = Self::prompt_router();
+        for (prompt, _) in PROMPT_TOOLS {
+            if !self.offers_prompt(prompt) {
+                prompts.remove_route(prompt);
+            }
+        }
+        prompts
+    }
+
     fn build(
         access: Access,
         account: AccountSnapshot,
@@ -378,6 +432,7 @@ where
             downloads,
             offers,
             gate: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+            recent: Arc::default(),
             router,
         }
     }
@@ -398,7 +453,12 @@ where
     #[tool(
         title = "List mailboxes",
         description = "Lists mailboxes with their roles and counts.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<MailboxListOut>(),
     )]
     pub async fn mail_list_mailboxes(&self) -> Result<CallToolResult, ErrorData> {
@@ -418,7 +478,12 @@ where
     #[tool(
         title = "Search mail",
         description = "Searches messages, newest first. Subjects are as the sender wrote them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<SearchOut>(),
     )]
     pub async fn mail_search(
@@ -457,7 +522,12 @@ where
     #[tool(
         title = "Get message",
         description = "Fetches one message, including its text and attachment list. The subject and body are as the sender wrote them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<MessageOut>(),
     )]
     pub async fn mail_get_message(
@@ -481,7 +551,12 @@ where
     #[tool(
         title = "Get attachment",
         description = "Fetches one attachment. A PNG, JPEG, GIF or WebP image of at most 1 MiB (1,048,576 bytes) comes back as an image you can see, and a PDF of at most 1 MiB as an embedded document, in one call with offset 0; the structured content then holds only name, content_type and size. Any other binary file, a larger one, a call with an offset, or form \"bytes\" returns a page of up to 16 KiB as base64: in the text by default, or only in structured content bytes_base64 with form \"bytes\", which scripts use. While next_offset is set, call again with offset set to it; decode each page and join them in order to rebuild the file. A 20 MB file is 1,280 pages, about 21 minutes at 60 calls a minute. On the hosted server the first page of a file over 1 MiB also comes with download_url (named in the summary, and in structured content with download_expires_in_seconds): a one-time https link that sends the whole file in one request. Fetch it with curl or a script within 5 minutes, it works once, and anyone who holds it can download that file, so do not share it. mail_save_attachment (local stdio) saves a file in one call. Text is returned as text. The file name and text are as the sender wrote them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<AttachmentOut>(),
     )]
     pub async fn mail_get_attachment(
@@ -563,7 +638,12 @@ where
     #[tool(
         title = "Save attachment to disk",
         description = "Saves one attachment into the download folder and returns the file path. Local installs only.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<SavedAttachmentOut>(),
     )]
     pub async fn mail_save_attachment(
@@ -613,7 +693,12 @@ where
     #[tool(
         title = "Create draft",
         description = "Saves a draft in Drafts.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<IdOut>(),
     )]
     pub async fn mail_create_draft(
@@ -639,7 +724,12 @@ where
     #[tool(
         title = "Send message",
         description = "Sends a message and saves a copy in Sent Messages.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<SendOut>(),
     )]
     pub async fn mail_send(
@@ -766,7 +856,12 @@ where
     #[tool(
         title = "Move message",
         description = "Moves a message to a mailbox or a role.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<MoveOut>(),
     )]
     pub async fn mail_move(
@@ -821,7 +916,12 @@ where
     #[tool(
         title = "Get account status",
         description = "Reports the signed-in address, each service, and the server version.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<AccountStatusOut>(),
     )]
     pub async fn account_status(&self) -> Result<CallToolResult, ErrorData> {
@@ -1168,17 +1268,90 @@ fn status_summary(status: &AccountStatusOut) -> String {
     parts.join("; ")
 }
 
+/// The product site's icons. A client may fetch them; the server never does. The hosted
+/// server replaces them with the icons at its own public URL.
+fn site_icons() -> Vec<Icon> {
+    vec![
+        Icon::new("https://ibridge.fyi/favicon.svg")
+            .with_mime_type("image/svg+xml")
+            .with_sizes(vec!["any".to_owned()]),
+        Icon::new("https://ibridge.fyi/icon-512.png")
+            .with_mime_type("image/png")
+            .with_sizes(vec!["512x512".to_owned()]),
+    ]
+}
+
 #[expect(
     clippy::unused_async_trait_impl,
     reason = "the generated tool listing returns without waiting"
 )]
-#[tool_handler(router = self.router, name = "ibridge")]
+#[tool_handler(router = self.router)]
 impl<M, C, K> ServerHandler for IbridgeServer<M, C, K>
 where
     M: MailApi + Send + Sync + 'static,
     C: CalendarProvider + RemindersProvider + Send + Sync + 'static,
     K: ContactsProvider + Send + Sync + 'static,
 {
+    fn get_info(&self) -> ServerConfig {
+        let mut capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_prompts()
+            .enable_completions()
+            .build();
+        // The set of prompts never changes while a session is open.
+        if let Some(prompts) = capabilities.prompts.as_mut() {
+            prompts.list_changed = Some(false);
+        }
+        ServerConfig::new(capabilities).with_server_info(
+            Implementation::new("ibridge", env!("CARGO_PKG_VERSION")).with_icons(site_icons()),
+        )
+    }
+
+    async fn complete(
+        &self,
+        request: CompleteRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CompleteResult, ErrorData> {
+        Ok(CompleteResult::new(self.suggestions(&request).await?))
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        let mut listed = ListPromptsResult::with_all_items(self.offered_prompts().list_all());
+        // The same cache hints the generated tool list carries.
+        if context
+            .protocol_version()
+            .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28)
+        {
+            listed = listed.with_ttl_ms(0).with_cache_scope(CacheScope::Public);
+        }
+        Ok(listed)
+    }
+
+    // Written out rather than generated: the generated errors quote what the caller sent,
+    // and argument values never reach error text.
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        let prompts = self.offered_prompts();
+        if !prompts.has_route(&request.name) {
+            return Err(ErrorData::invalid_params(
+                "unknown prompt; prompts/list names the ones offered",
+                None,
+            ));
+        }
+        let prompt = PromptContext::new(self, request.name, request.arguments, context);
+        // A prompt cannot fail, so the only error is an argument that could not be read.
+        prompts.get_prompt(prompt).await.map_err(|_| {
+            ErrorData::invalid_params("a required prompt argument is missing or is not text", None)
+        })
+    }
+
     async fn call_tool(
         &self,
         request: rmcp::model::CallToolRequestParams,

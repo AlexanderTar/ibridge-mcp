@@ -12,7 +12,7 @@ use std::time::SystemTime;
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse as _, Response};
 use ibridge_auth::Credentials;
@@ -120,6 +120,46 @@ pub(crate) fn protect(mcp: Router, store: Store, metadata_url: String, gating: G
     mcp.route_layer(middleware::from_fn_with_state(gate, authenticate))
 }
 
+/// Answers a person who opened `mcp` in a browser with a redirect to `home`, the
+/// product home page, instead of the token challenge. Every other request goes on unchanged.
+pub(crate) fn send_browsers_home(mcp: Router, home: &str) -> Router {
+    let Ok(home) = HeaderValue::from_str(home) else {
+        return mcp;
+    };
+    mcp.route_layer(middleware::from_fn_with_state(home, browser_visit))
+}
+
+async fn browser_visit(State(home): State<HeaderValue>, request: Request, next: Next) -> Response {
+    if !is_browser_visit(&request) {
+        return next.run(request).await;
+    }
+    // `home` comes from the configuration alone: nothing of the request is echoed.
+    let headers = [
+        (header::LOCATION, home),
+        (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+    ];
+    (StatusCode::FOUND, headers).into_response()
+}
+
+/// A `GET` that asks for a page, not for events, and carries no `Authorization` at all.
+/// MCP clients ask for `text/event-stream`, so they keep the challenge.
+fn is_browser_visit(request: &Request) -> bool {
+    let accepts = |wanted: &str| {
+        request
+            .headers()
+            .get_all(header::ACCEPT)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .filter_map(|item| item.split(';').next())
+            .any(|media| media.trim().eq_ignore_ascii_case(wanted))
+    };
+    request.method() == Method::GET
+        && !request.headers().contains_key(header::AUTHORIZATION)
+        && accepts("text/html")
+        && !accepts("text/event-stream")
+}
+
 async fn authenticate(State(gate): State<Arc<Gate>>, mut request: Request, next: Next) -> Response {
     let Some(token) = bearer(request.headers()) else {
         return challenge(&gate, None);
@@ -204,7 +244,7 @@ mod tests {
     use axum::Router;
     use axum::body::Body;
     use axum::extract::{Request, State};
-    use axum::http::{StatusCode, header};
+    use axum::http::{HeaderMap, Method, StatusCode, header};
     use axum::response::IntoResponse as _;
     use axum::routing::any;
     use ibridge_auth::{AuthError, Credentials, ServiceCheck, ValidationReport, Validator};
@@ -215,9 +255,11 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::{CallAuth, Gating, protect};
-    use crate::oauth::{Access, OAuthConfig};
+    use crate::oauth::test_support::harness_configured;
+    use crate::oauth::{Access, Evict, OAuthConfig};
     use crate::server::{ScopedServers, ServerSource, mcp_router};
     use crate::store::{IssuedTokens, Scope, Store, ValidatedCredentials};
+    use crate::test_app::rpc_request;
     use crate::test_mail::IdleMail;
 
     const ASP: &str = "abcd-efgh-ijkl-mnop";
@@ -403,6 +445,140 @@ mod tests {
         assert!(log.lock().expect("log").is_empty(), "no call got through");
     }
 
+    /// The status and headers a server answers one `/mcp` request with.
+    async fn answer(
+        app: &Router,
+        method: Method,
+        uri: &str,
+        headers: &[(header::HeaderName, &str)],
+    ) -> (StatusCode, HeaderMap) {
+        let mut request = Request::builder().method(method).uri(uri);
+        for (name, value) in headers {
+            request = request.header(name, *value);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).expect("request"))
+            .await
+            .expect("response");
+        (response.status(), response.headers().clone())
+    }
+
+    async fn served(store: &Store, home: Option<&str>) -> Router {
+        let mut config =
+            OAuthConfig::new("https://ibridge.example", Access::MultiTenant).expect("config");
+        if let Some(home) = home {
+            config = config.home_url(home.parse().expect("home url"));
+        }
+        let mcp = Router::new().route("/mcp", any(|| async { StatusCode::OK }));
+        let evict: Evict = Arc::new(|_| {});
+        harness_configured(config, store.clone(), evict, mcp)
+            .await
+            .app
+    }
+
+    #[tokio::test]
+    async fn only_a_plain_browser_visit_is_sent_to_the_home_page() {
+        use header::{ACCEPT, AUTHORIZATION};
+
+        const HOME: &str = "https://home.example";
+        const PAGE: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+
+        let store = Store::memory().await.expect("store");
+        let issued = tokens(&store, Scope::ReadWrite).await;
+        let valid = format!("Bearer {}", issued.access.expose_secret());
+        let with_home = served(&store, Some(HOME)).await;
+        let without_home = served(&store, None).await;
+
+        for (what, uri, headers) in [
+            ("a browser", "/mcp", vec![(ACCEPT, PAGE)]),
+            (
+                "an upper-case media type",
+                "/mcp",
+                vec![(ACCEPT, "TEXT/HTML")],
+            ),
+            (
+                "a query string",
+                "/mcp?code=abc&next=https://evil.example",
+                vec![(ACCEPT, PAGE)],
+            ),
+        ] {
+            let (status, sent) = answer(&with_home, Method::GET, uri, &headers).await;
+            assert_eq!(status, StatusCode::FOUND, "{what}");
+            assert_eq!(
+                sent[header::LOCATION],
+                HOME,
+                "{what}: only the configured page"
+            );
+            assert_eq!(sent[header::CACHE_CONTROL], "no-store", "{what}");
+            assert!(!sent.contains_key(header::SET_COOKIE), "{what}: no cookie");
+            assert!(
+                !sent.contains_key(header::WWW_AUTHENTICATE),
+                "{what}: no challenge"
+            );
+
+            let (status, _) = answer(&without_home, Method::GET, uri, &headers).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{what}, no home page set");
+        }
+
+        let unauthorised = StatusCode::UNAUTHORIZED;
+        for (what, method, headers, want) in [
+            ("no Accept", Method::GET, vec![], unauthorised),
+            ("any type", Method::GET, vec![(ACCEPT, "*/*")], unauthorised),
+            (
+                "events",
+                Method::GET,
+                vec![(ACCEPT, "text/event-stream")],
+                unauthorised,
+            ),
+            (
+                "pages and events",
+                Method::GET,
+                vec![(ACCEPT, "text/html, text/event-stream;q=0.9")],
+                unauthorised,
+            ),
+            (
+                "events on a second Accept line",
+                Method::GET,
+                vec![(ACCEPT, "text/html"), (ACCEPT, "text/event-stream")],
+                unauthorised,
+            ),
+            ("POST", Method::POST, vec![(ACCEPT, PAGE)], unauthorised),
+            ("HEAD", Method::HEAD, vec![(ACCEPT, PAGE)], unauthorised),
+            ("DELETE", Method::DELETE, vec![(ACCEPT, PAGE)], unauthorised),
+            (
+                "a valid token",
+                Method::GET,
+                vec![(ACCEPT, PAGE), (AUTHORIZATION, valid.as_str())],
+                StatusCode::OK,
+            ),
+            (
+                "a bad token",
+                Method::GET,
+                vec![(ACCEPT, PAGE), (AUTHORIZATION, "Bearer nope")],
+                unauthorised,
+            ),
+            (
+                "another scheme",
+                Method::GET,
+                vec![(ACCEPT, PAGE), (AUTHORIZATION, "Basic YTpi")],
+                unauthorised,
+            ),
+        ] {
+            let got = answer(&with_home, method.clone(), "/mcp", &headers).await;
+            let today = answer(&without_home, method, "/mcp", &headers).await;
+            assert_eq!(got.0, want, "{what}");
+            assert_eq!(got, today, "{what}: the home page changes nothing here");
+            if want == unauthorised {
+                let challenge = got.1[header::WWW_AUTHENTICATE].to_str().expect("ascii");
+                assert!(
+                    challenge.contains("resource_metadata="),
+                    "{what}: the client is still pointed at the metadata, got {challenge}"
+                );
+            }
+        }
+    }
+
     #[derive(Clone, Default)]
     struct Capture(Arc<Mutex<Vec<u8>>>);
 
@@ -572,6 +748,51 @@ mod tests {
         assert!(
             names.iter().any(|name| name == "mail_send"),
             "a read-write key sees writes, got {names:?}"
+        );
+    }
+
+    async fn list_prompts(app: &Router, bearer: &str) -> Vec<String> {
+        let listing =
+            crate::e2e::send(app, rpc_request(bearer, "prompts/list", None, json!({}))).await;
+        let message = listing.json();
+        message["result"]["prompts"]
+            .as_array()
+            .unwrap_or_else(|| panic!("a prompt list, got {message}"))
+            .iter()
+            .filter_map(|prompt| prompt["name"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn scope_read_only_hides_write_prompts() {
+        let store = Store::memory().await.expect("store");
+        let read_only = tokens(&store, Scope::Read).await;
+        let read_write = api_key(&store, Scope::ReadWrite).await;
+        let app = fixed_app(&store);
+        let read_only = read_only.access.expose_secret();
+
+        assert_eq!(
+            list_prompts(&app, read_only).await,
+            ["summarize_recent_mail"]
+        );
+        assert_eq!(
+            list_prompts(&app, &read_write).await,
+            ["reply_to_message", "summarize_recent_mail"]
+        );
+        let reply = json!({
+            "name": "reply_to_message",
+            "arguments": {"message": "the trip", "reply": "yes"},
+        });
+        let refused = crate::e2e::send(
+            &app,
+            rpc_request(read_only, "prompts/get", Some("reply_to_message"), reply),
+        )
+        .await;
+        let message = refused.json();
+        assert_eq!(
+            message["error"]["code"],
+            json!(-32602),
+            "a read-only grant cannot fetch a write prompt: {message}"
         );
     }
 }

@@ -26,10 +26,28 @@ iBridge is distributed as source. There are no prebuilt binaries: you build it w
 - **Calendar:** list calendars, search and read events, create, update and delete them, and invite guests (iCloud emails them the invitation, later changes and cancellation).
 - **Contacts:** search and read contacts, create, update and delete them.
 - **Account:** `account_status` reports which services are reachable.
+- **Prompts:** six prompt templates, modelled on the [example prompts](#example-prompts), for clients that show MCP prompts. One is listed only when every tool it names is, so `--read-only` hides those that send, create, or edit.
+- **Completions:** while you fill in a prompt, the server suggests contact names, calendar names, and mailbox names from your own account, for clients that ask.
+- **Titles and icons:** every tool has a title and says whether it only reads, can overwrite, delete, or send something, is safe to repeat, and reaches beyond the server. The server also offers the iBridge icon: a local install points your client at the copy on ibridge.fyi, and a hosted server at its own copy.
 
 Tools that change anything are marked as such. Mail, event and contact text reaches the client as plain JSON fields, with hidden characters and hidden HTML removed, and each read tool says where its text comes from.
 
 One-click unsubscribe sends one credential-less POST to the sender's own `https` host, only when a message offers it (RFC 8058). The server refuses private and local addresses and never follows redirects. If a one-click fails, `method: "mailto"` sends the sender's own unsubscribe email instead. See [docs/security-model.md](docs/security-model.md).
+
+## Example prompts
+
+Ask in plain English, and Claude picks the tools. These cover reading and searching mail, sending and replying, finding and creating events with guests, and looking up and editing contacts:
+
+- "Find the emails from my building manager about the boiler repair this month, and summarise them."
+- "Open the latest invoice from Northwind Design and tell me the total and the due date."
+- "Reply to the school's email about the museum trip and say Maya can go on Friday."
+- "Email bookclub@example.com to ask who can host in March. Show me the draft first."
+- "What's on my calendar next week, and when am I free on Thursday afternoon?"
+- "Book a kickoff on Monday at 2pm and invite jordan@example.com and priya@example.com."
+- "What's Jordan Lee's mobile number, and which company does Jordan work for?"
+- "Change Priya Shah's work email to priya.shah@example.org."
+
+The prompts that send mail, create events, or edit contacts need the server without `--read-only`.
 
 ## Start read-only
 

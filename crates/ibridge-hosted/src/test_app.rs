@@ -46,7 +46,12 @@ const OFF: CoreError = CoreError::Unsupported("fake");
 )]
 impl MailApi for FakeMail {
     async fn list_mailboxes(&self) -> Result<Vec<Mailbox>, CoreError> {
-        Ok(Vec::new())
+        Ok(vec![Mailbox {
+            path: MailboxPath::try_from("INBOX").expect("path"),
+            role: ibridge_core::MailboxRole::Inbox,
+            total: 1,
+            unread: 1,
+        }])
     }
 
     async fn search(&self, query: &MailSearch) -> Result<MailHitPage, CoreError> {
@@ -268,6 +273,19 @@ pub(crate) fn tool_request(bearer: &str, name: &str, arguments: &Value) -> Reque
         "tools/call",
         Some(name),
         json!({"name": name, "arguments": arguments}),
+    )
+}
+
+/// A `completion/complete` request for the mailbox argument of a prompt, nothing typed yet.
+pub(crate) fn completion_request(bearer: &str) -> Request<Body> {
+    rpc_request(
+        bearer,
+        "completion/complete",
+        None,
+        json!({
+            "ref": {"type": "ref/prompt", "name": "summarize_recent_mail"},
+            "argument": {"name": "mailbox", "value": ""},
+        }),
     )
 }
 

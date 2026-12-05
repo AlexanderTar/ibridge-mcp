@@ -2015,36 +2015,27 @@ mod tests {
         assert_eq!(call.apple_id.as_str(), "ada@icloud.com");
     }
 
+    /// A database path in a directory of its own, removed on drop.
     struct TempDb {
-        dir: std::path::PathBuf,
+        dir: tempfile::TempDir,
     }
 
     impl TempDb {
         fn new() -> Self {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let dir = std::env::temp_dir().join(format!("ibridge-store-{nanos}"));
-            std::fs::create_dir_all(&dir).unwrap();
-            Self { dir }
+            Self {
+                dir: tempfile::tempdir().unwrap(),
+            }
         }
 
         fn path(&self) -> std::path::PathBuf {
-            self.dir.join("store.db")
-        }
-    }
-
-    impl Drop for TempDb {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
+            self.dir.path().join("store.db")
         }
     }
 
     #[test]
     fn temp_db_dir_is_removed_on_drop() {
         let temp = TempDb::new();
-        let dir = temp.dir.clone();
+        let dir = temp.dir.path().to_owned();
         assert!(dir.is_dir(), "the store directory exists at {dir:?}");
         drop(temp);
         assert!(

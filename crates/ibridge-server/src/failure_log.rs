@@ -9,6 +9,9 @@
 //! tied to an account without the log holding the address. The arguments are their names only,
 //! and only names the tool declares, since a caller chooses the rest. Argument values and
 //! results never reach it.
+//!
+//! A prompt argument completion that could not read its names logs one event too, with the
+//! prompt, the argument, the kind and the account.
 
 use std::cell::Cell;
 use std::future::Future;
@@ -40,6 +43,23 @@ pub struct CallContext {
 }
 
 impl CallContext {
+    /// Logs a completion of `argument` of `prompt` that failed. Neither what was typed nor
+    /// anything read is on the event.
+    pub(crate) fn completion_failed(
+        &self,
+        prompt: &'static str,
+        argument: &'static str,
+        kind: &'static str,
+    ) {
+        tracing::warn!(
+            prompt,
+            argument,
+            kind,
+            account = self.account.as_str(),
+            "completion failed"
+        );
+    }
+
     /// The context of a call to `tool` for `apple_id` with `given` arguments. `tool` is
     /// `None` for a tool that does not exist, which has no arguments to name.
     ///

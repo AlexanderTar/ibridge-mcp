@@ -319,10 +319,8 @@ async fn tools_list_includes_contacts_tools() {
         let annotations = tool.annotations.as_ref().expect("annotations");
         if WRITES.contains(&tool.name.as_ref()) {
             assert_eq!(annotations.read_only_hint, Some(false), "{}", tool.name);
-            assert_eq!(annotations.destructive_hint, Some(true), "{}", tool.name);
         } else {
             assert_eq!(annotations.read_only_hint, Some(true), "{}", tool.name);
-            assert_eq!(annotations.destructive_hint, Some(false), "{}", tool.name);
         }
     }
     let delete = tools

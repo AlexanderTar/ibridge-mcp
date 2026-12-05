@@ -5,6 +5,7 @@
 mod account;
 mod calendar_dto;
 mod calendar_tools;
+mod completions;
 mod contacts_dto;
 mod contacts_tools;
 mod download;
@@ -14,6 +15,7 @@ mod failure_log;
 mod handler;
 pub mod http;
 mod mail_api;
+mod prompts;
 mod sanitize;
 mod save;
 

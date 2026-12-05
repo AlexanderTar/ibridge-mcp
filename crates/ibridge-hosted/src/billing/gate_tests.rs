@@ -17,7 +17,8 @@ use crate::logging::json_subscriber;
 use crate::oauth::{Access as WhoMaySignIn, validated_by};
 use crate::store::{Scope, Store, User, ValidatedCredentials};
 use crate::test_app::{
-    AcceptAll, Captured, FakeBackend, SECRET_SUBJECT, call, info, rpc_request, send, tool_request,
+    AcceptAll, Captured, FakeBackend, SECRET_SUBJECT, call, completion_request, info, rpc_request,
+    send, tool_request,
 };
 
 const ASP: &str = "app-pass-word-1234";
@@ -168,6 +169,25 @@ async fn tools_call_denied_without_access_returns_is_error_with_account_link() {
         let (status, body) = search(&app, &bearer).await;
         assert_denied(status, &body);
     }
+}
+
+#[tokio::test]
+async fn completions_need_a_plan() {
+    let store = Store::memory().await.expect("store");
+    let linked = user(&store).await;
+    let app = app(&store, Some(billing())).await;
+    let bearer = token_for(&store, Some(&linked)).await;
+    let suggested = async || {
+        let reply = send(&app, completion_request(&bearer)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+        result_of(&reply.text)["completion"]["values"].clone()
+    };
+    assert_eq!(suggested().await, json!([]), "no plan, so nothing is read");
+    store
+        .set_complimentary(linked.id, true)
+        .await
+        .expect("comp");
+    assert_eq!(suggested().await, json!(["INBOX"]));
 }
 
 #[tokio::test]

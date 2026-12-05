@@ -62,6 +62,7 @@ pub struct OAuthConfig {
     behind_proxy: bool,
     contact: Option<String>,
     muse_challenge: Option<String>,
+    home_url: Option<Url>,
     identity: Option<IdentityConfig>,
     billing: Option<BillingConfig>,
 }
@@ -132,6 +133,7 @@ impl OAuthConfig {
             behind_proxy: false,
             contact: None,
             muse_challenge: None,
+            home_url: None,
             identity: None,
             billing: None,
         })
@@ -169,6 +171,21 @@ impl OAuthConfig {
     /// The Muse challenge, when the operator set one.
     pub(crate) fn muse_challenge_token(&self) -> Option<&str> {
         self.muse_challenge.as_deref()
+    }
+
+    /// Sends a browser that opens `/mcp` to `url`, the product home page, with a
+    /// redirect and no credentials. Unset, everything keeps today's challenge.
+    #[must_use]
+    pub fn home_url(mut self, url: Url) -> Self {
+        self.home_url = Some(url);
+        self
+    }
+
+    /// The product home page, without a trailing slash, when the operator set one.
+    pub(crate) fn home_url_str(&self) -> Option<&str> {
+        self.home_url
+            .as_ref()
+            .map(|url| url.as_str().trim_end_matches('/'))
     }
 
     /// Turns on Sign in with Apple through Firebase.
@@ -416,13 +433,12 @@ pub(crate) async fn router_with(
     } else {
         crate::middleware::Gating::Off
     };
+    let mut mcp = crate::middleware::protect(mcp, store.clone(), metadata_url, gating);
+    if let Some(home) = shared.config.home_url_str() {
+        mcp = crate::middleware::send_browsers_home(mcp, home);
+    }
     let router = Router::new()
-        .merge(crate::middleware::protect(
-            mcp,
-            store.clone(),
-            metadata_url,
-            gating,
-        ))
+        .merge(mcp)
         .merge(metadata::routes(&shared))
         .merge(verification::routes(&shared))
         .merge(dcr::routes(&shared))

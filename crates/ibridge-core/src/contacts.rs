@@ -5,12 +5,18 @@
 use crate::error::CoreError;
 use crate::ids::{Created, ETag, ResourcePath};
 
+/// The most hits a provider returns for one search.
+///
+/// A tool page stops at 100. A completion asks for this many: every search reads every
+/// card, so one that is not cut short can be narrowed as the user types on.
+pub const MAX_CONTACT_HITS: u32 = 5_000;
+
 /// A contact search.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContactQuery {
     /// Name, email or phone text. Matching is done by the provider.
     pub text: String,
-    /// Maximum hits. Callers cap this at 100.
+    /// Maximum hits, at most [`MAX_CONTACT_HITS`].
     pub limit: u32,
     /// Also return groups, so a caller can find one to put a contact in.
     pub include_groups: bool,

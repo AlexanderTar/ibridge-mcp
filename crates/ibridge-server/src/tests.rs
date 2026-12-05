@@ -12,6 +12,7 @@ use rmcp::model::Tool;
 
 use crate::account::{AccountSnapshot, ServiceStatus};
 use crate::calendar_tools::NoCalendar;
+use crate::contacts_tools::NoContacts;
 use crate::dto::{SearchParams, SendParams, UnsubscribeParams};
 use crate::handler::IbridgeServer;
 use crate::mail_api::{MailApi, MailBody, MailDest, MailHitPage, MailPart, SentMail, Unsubscribed};
@@ -207,67 +208,76 @@ fn calendar_tools_list_snapshot() {
     insta::assert_json_snapshot!(tools);
 }
 
+/// The published hints of every tool: `[readOnly, destructive, idempotent, openWorld]`.
+///
+/// Idempotent means calling again with the same arguments has no further effect. An update or
+/// delete needs an `etag` that the first call used up, and a move or flag change leaves nothing
+/// to redo; a create or a send makes a second thing.
+const HINTS: &[(&str, [bool; 4])] = &[
+    ("account_status", [true, false, true, false]),
+    ("calendar_create_event", [false, true, false, true]),
+    ("calendar_delete_event", [false, true, true, true]),
+    ("calendar_get_event", [true, false, true, true]),
+    ("calendar_list_calendars", [true, false, true, true]),
+    ("calendar_list_events", [true, false, true, true]),
+    ("calendar_update_event", [false, true, true, true]),
+    ("contacts_create", [false, false, false, true]),
+    ("contacts_delete", [false, true, true, true]),
+    ("contacts_get", [true, false, true, true]),
+    ("contacts_search", [true, false, true, true]),
+    ("contacts_set_group_membership", [false, true, true, true]),
+    ("contacts_update", [false, true, true, true]),
+    ("mail_create_draft", [false, false, false, true]),
+    ("mail_get_attachment", [true, false, true, true]),
+    ("mail_get_message", [true, false, true, true]),
+    ("mail_list_mailboxes", [true, false, true, true]),
+    ("mail_move", [false, true, true, true]),
+    ("mail_save_attachment", [false, false, false, true]),
+    ("mail_search", [true, false, true, true]),
+    ("mail_send", [false, true, false, true]),
+    ("mail_set_flags", [false, true, true, true]),
+    ("mail_unsubscribe", [false, true, false, true]),
+    ("reminders_create", [false, false, false, true]),
+    ("reminders_delete", [false, true, true, true]),
+    ("reminders_list", [true, false, true, true]),
+    ("reminders_list_lists", [true, false, true, true]),
+    ("reminders_update", [false, true, true, true]),
+];
+
 #[test]
-fn every_mail_tool_has_a_title() {
+fn every_tool_publishes_a_title_and_its_hints() {
     let tools = IbridgeServer::read_write(account(), Arc::new(Idle))
+        .with_calendar(Arc::new(NoCalendar))
+        .with_contacts(Arc::new(NoContacts))
         .with_downloads(std::path::PathBuf::from("downloads"))
         .tools();
-    assert!(
-        tools.iter().any(|tool| tool.name == "mail_save_attachment"),
-        "the download tool is part of this check"
-    );
+    let published: Vec<(&str, [Option<bool>; 4])> = tools
+        .iter()
+        .map(|tool| {
+            let hints = tool.annotations.clone().unwrap_or_default();
+            (
+                tool.name.as_ref(),
+                [
+                    hints.read_only_hint,
+                    hints.destructive_hint,
+                    hints.idempotent_hint,
+                    hints.open_world_hint,
+                ],
+            )
+        })
+        .collect();
+    let expected: Vec<(&str, [Option<bool>; 4])> = HINTS
+        .iter()
+        .map(|(name, hints)| (*name, hints.map(Some)))
+        .collect();
+    assert_eq!(published, expected);
     for tool in &tools {
         assert!(
-            tool.title.as_ref().is_some_and(|text| !text.is_empty()),
+            tool.title.as_ref().is_some_and(|title| !title.is_empty()),
             "{} has no title",
             tool.name
         );
     }
-}
-
-#[test]
-fn every_write_tool_is_destructive() {
-    let tools = IbridgeServer::read_write(account(), Arc::new(Idle)).tools();
-    for name in WRITES {
-        let annotations = require(&tools, name)
-            .annotations
-            .as_ref()
-            .unwrap_or_else(|| panic!("{name} has no annotations"));
-        assert_eq!(annotations.read_only_hint, Some(false), "{name}");
-        assert_eq!(annotations.destructive_hint, Some(true), "{name}");
-    }
-    let unsubscribe = require(&tools, "mail_unsubscribe")
-        .annotations
-        .as_ref()
-        .expect("mail_unsubscribe annotations");
-    assert_eq!(
-        unsubscribe.idempotent_hint,
-        Some(false),
-        "a second unsubscribe sends a second email"
-    );
-    assert_eq!(unsubscribe.open_world_hint, Some(true));
-    let flags = require(&tools, "mail_set_flags")
-        .annotations
-        .as_ref()
-        .expect("mail_set_flags annotations");
-    assert_eq!(flags.idempotent_hint, Some(true));
-    for name in READS {
-        let annotations = require(&tools, name)
-            .annotations
-            .as_ref()
-            .unwrap_or_else(|| panic!("{name} has no annotations"));
-        assert_eq!(annotations.read_only_hint, Some(true), "{name}");
-        assert_eq!(
-            annotations.destructive_hint,
-            Some(false),
-            "{name} must set destructive_hint false, not leave the default"
-        );
-    }
-    let status = require(&tools, "account_status")
-        .annotations
-        .as_ref()
-        .expect("account_status annotations");
-    assert_eq!(status.open_world_hint, Some(false));
 }
 
 #[tokio::test]

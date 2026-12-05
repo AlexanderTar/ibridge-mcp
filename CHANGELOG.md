@@ -6,12 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-05
+
 ### Added
 
+- The server answers `completion/complete` for prompt arguments: contact names for `sender` and `name`, calendar names for `calendar`, and mailbox paths for `mailbox`, from your own account only. Names that start with what you typed come back, ignoring case, at most 100. An unknown prompt or argument, a prompt that is not listed, a service that is off, and an error from iCloud all give no suggestions. What was read is kept in memory and used again for at most 60 seconds, and neither what you type nor what is suggested is logged. On the hosted server a completion needs an active plan, counts against the account's four calls at once, and shares the budget of 60 a minute with tool calls.
+- Three prompts take a new optional argument: `mailbox` on `summarize_recent_mail`, and `calendar` on `review_upcoming_week` and `schedule_event_with_guests`. Without it, their messages are unchanged.
+- `initialize` reports the iBridge icon in `serverInfo.icons`. A local server points to `https://ibridge.fyi/favicon.svg` and `https://ibridge.fyi/icon-512.png`, which your client may fetch (the server never does). A hosted server keeps pointing to the icons at its own public URL, as before.
+- The server offers six MCP prompts through `prompts/list` and `prompts/get`: `summarize_recent_mail`, `reply_to_message`, `review_upcoming_week`, `schedule_event_with_guests`, `look_up_contact`, and `update_contact`. Each returns one user message that names the tools to use and carries your arguments. A prompt is listed only when every tool it names is, so read-only mode hides the ones that send, create, or edit. Local and hosted servers both serve them.
+- The README and ibridge.fyi list eight example prompts covering mail, calendar, and contacts.
+- The hosted server can send a browser that opens `/mcp` to a home page instead of showing the `401` JSON. Set `IBRIDGE_HOME_URL` to an https origin to turn it on. Only a `GET` that asks for `text/html`, does not ask for `text/event-stream`, and carries no `Authorization` header gets the `302`. MCP clients, and a server with the variable unset, are unchanged.
 - The hosted server can serve the Muse connector verification file. Set `IBRIDGE_MUSE_CHALLENGE` to the token Muse gives (16 to 128 lowercase hex characters), and `/.well-known/muse-challenge/<token>` answers `muse-challenge=<token>` as plain text, with no sign-in. Any other token, or none set, answers 404. Unset it after verifying.
 
 ### Changed
 
+- Every tool now states all four hints: read-only, destructive, idempotent, and open-world. `mail_create_draft`, `contacts_create`, `reminders_create`, and `mail_save_attachment` (which never overwrites a file) are no longer marked destructive, because they only add something. A client that asks before destructive tools may stop asking for these four. `calendar_create_event` stays destructive, because it can email invitations. Titles are unchanged.
 - The privacy policy and terms on ibridge.fyi name Endurance Intelligence Ltd (company number 16803435, registered in England and Wales) as the operator. The privacy policy names it as the data controller, with privacy@ibridge.fyi as the contact. The terms name it as the provider, with support@ibridge.fyi for questions and refunds. Both are effective 4 December 2026. Every site footer now shows the company's registered name, number and registered office. The privacy policy gains a "Where your data is stored" section: data is hosted by Render in the US, and the transfer from the UK rests on the UK–US data bridge (Render, Google and Stripe are certified under the UK Extension to the EU–US Data Privacy Framework), with the UK Addendum in Render’s data processing agreement. A "Requests from public authorities" section says data is disclosed only where the law requires it, after checking the request is lawful, challenging or refusing one that is unlawful or too broad, disclosing the minimum, keeping a record, and telling the user where the law allows.
 
 - New typeface: ibridge.fyi and the hosted server's pages are set in Outfit (SIL Open Font License 1.1), served from their own origin as one WOFF2 file. The pages' Content-Security-Policy now includes `font-src 'self'`. Apple's "Sign in with Apple" button keeps the system font.
@@ -82,7 +91,8 @@ First release. iBridge is distributed as source: build it with Rust, or use the 
 - Secrets are never logged and are wiped after use. The hosted server stores each password sealed with a key derived from the token that unlocks it, so nothing in its settings or storage can decrypt it.
 - Mail, event, reminder and contact text reaches the client as plain JSON fields. Hidden Unicode (tag characters, bidirectional controls, zero-width characters) is stripped from it, and HTML mail loses text hidden with `display:none`, `visibility:hidden`, `font-size:0`, `opacity:0`, a zero height with `overflow:hidden` or the `hidden` attribute (CSS comments and character references in the style are resolved first), plus `<script>`, `<style>`, `<head>` and comments, before it becomes text. Each read tool's description says where its text comes from.
 
-[Unreleased]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.0.0...v1.0.1

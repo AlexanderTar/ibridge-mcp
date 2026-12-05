@@ -31,6 +31,21 @@ Tools that change anything are marked as such. Mail, event and contact text reac
 
 One-click unsubscribe sends one credential-less POST to the sender's own `https` host, only when a message offers it (RFC 8058). The server refuses private and local addresses and never follows redirects. If a one-click fails, `method: "mailto"` sends the sender's own unsubscribe email instead. See [docs/security-model.md](docs/security-model.md).
 
+## Example prompts
+
+Ask in plain English, and Claude picks the tools. These cover reading and searching mail, sending and replying, finding and creating events with guests, and looking up and editing contacts:
+
+- "Find the emails from my building manager about the boiler repair this month, and summarise them."
+- "Open the latest invoice from Northwind Design and tell me the total and the due date."
+- "Reply to the school's email about the museum trip and say Maya can go on Friday."
+- "Email bookclub@example.com to ask who can host in March. Show me the draft first."
+- "What's on my calendar next week, and when am I free on Thursday afternoon?"
+- "Book a kickoff on Monday at 2pm and invite jordan@example.com and priya@example.com."
+- "What's Jordan Lee's mobile number, and which company does Jordan work for?"
+- "Change Priya Shah's work email to priya.shah@example.org."
+
+The prompts that send mail, create events, or edit contacts need the server without `--read-only`.
+
 ## Start read-only
 
 Some tools send mail, move messages, and change or delete events and contacts. While you find out what Claude does with them, run the server read-only: every tool that changes anything is hidden and rejected.

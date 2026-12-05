@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- The server offers six MCP prompts through `prompts/list` and `prompts/get`: `summarize_recent_mail`, `reply_to_message`, `review_upcoming_week`, `schedule_event_with_guests`, `look_up_contact`, and `update_contact`. Each returns one user message that names the tools to use and carries your arguments. A prompt is listed only when every tool it names is, so read-only mode hides the ones that send, create, or edit. Local and hosted servers both serve them.
 - The README and ibridge.fyi list eight example prompts covering mail, calendar, and contacts.
 - The hosted server can serve the Muse connector verification file. Set `IBRIDGE_MUSE_CHALLENGE` to the token Muse gives (16 to 128 lowercase hex characters), and `/.well-known/muse-challenge/<token>` answers `muse-challenge=<token>` as plain text, with no sign-in. Any other token, or none set, answers 404. Unset it after verifying.
 

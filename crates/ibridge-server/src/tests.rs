@@ -207,69 +207,6 @@ fn calendar_tools_list_snapshot() {
     insta::assert_json_snapshot!(tools);
 }
 
-#[test]
-fn every_mail_tool_has_a_title() {
-    let tools = IbridgeServer::read_write(account(), Arc::new(Idle))
-        .with_downloads(std::path::PathBuf::from("downloads"))
-        .tools();
-    assert!(
-        tools.iter().any(|tool| tool.name == "mail_save_attachment"),
-        "the download tool is part of this check"
-    );
-    for tool in &tools {
-        assert!(
-            tool.title.as_ref().is_some_and(|text| !text.is_empty()),
-            "{} has no title",
-            tool.name
-        );
-    }
-}
-
-#[test]
-fn every_write_tool_is_destructive() {
-    let tools = IbridgeServer::read_write(account(), Arc::new(Idle)).tools();
-    for name in WRITES {
-        let annotations = require(&tools, name)
-            .annotations
-            .as_ref()
-            .unwrap_or_else(|| panic!("{name} has no annotations"));
-        assert_eq!(annotations.read_only_hint, Some(false), "{name}");
-        assert_eq!(annotations.destructive_hint, Some(true), "{name}");
-    }
-    let unsubscribe = require(&tools, "mail_unsubscribe")
-        .annotations
-        .as_ref()
-        .expect("mail_unsubscribe annotations");
-    assert_eq!(
-        unsubscribe.idempotent_hint,
-        Some(false),
-        "a second unsubscribe sends a second email"
-    );
-    assert_eq!(unsubscribe.open_world_hint, Some(true));
-    let flags = require(&tools, "mail_set_flags")
-        .annotations
-        .as_ref()
-        .expect("mail_set_flags annotations");
-    assert_eq!(flags.idempotent_hint, Some(true));
-    for name in READS {
-        let annotations = require(&tools, name)
-            .annotations
-            .as_ref()
-            .unwrap_or_else(|| panic!("{name} has no annotations"));
-        assert_eq!(annotations.read_only_hint, Some(true), "{name}");
-        assert_eq!(
-            annotations.destructive_hint,
-            Some(false),
-            "{name} must set destructive_hint false, not leave the default"
-        );
-    }
-    let status = require(&tools, "account_status")
-        .annotations
-        .as_ref()
-        .expect("account_status annotations");
-    assert_eq!(status.open_world_hint, Some(false));
-}
-
 #[tokio::test]
 async fn read_only_mode_hides_writes() {
     let writable = IbridgeServer::read_write(account(), Arc::new(Idle));

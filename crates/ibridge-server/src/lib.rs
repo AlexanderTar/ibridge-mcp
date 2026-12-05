@@ -14,6 +14,7 @@ mod failure_log;
 mod handler;
 pub mod http;
 mod mail_api;
+mod prompts;
 mod sanitize;
 mod save;
 

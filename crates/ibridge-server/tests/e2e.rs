@@ -6,13 +6,13 @@
 use std::sync::{Arc, Mutex};
 
 use ibridge_core::{
-    AppleId, Attachment, AttachmentInfo, CoreError, Draft, FlagChange, MailSearch, Mailbox,
-    Message, MessageId, MessageSummary, OneClickFailure, Uid, UidValidity, Unsubscribe,
-    UnsubscribeMail, UnsubscribeMethod, encode,
+    AppleId, Attachment, AttachmentInfo, CalendarProvider, ContactsProvider, CoreError, Draft,
+    FlagChange, MailSearch, Mailbox, Message, MessageId, MessageSummary, OneClickFailure,
+    RemindersProvider, Uid, UidValidity, Unsubscribe, UnsubscribeMail, UnsubscribeMethod, encode,
 };
 use ibridge_server::{
-    AccountSnapshot, IbridgeServer, MailApi, MailBody, MailDest, MailHitPage, MailPart, SentMail,
-    ServiceStatus, Unsubscribed,
+    AccountSnapshot, IbridgeServer, MailApi, MailBody, MailDest, MailHitPage, MailPart, NoCalendar,
+    NoContacts, SentMail, ServiceStatus, Unsubscribed,
 };
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
@@ -203,7 +203,12 @@ fn account() -> AccountSnapshot {
 }
 
 /// Connects a client to `server` over a duplex pipe.
-async fn connect(server: IbridgeServer<Scripted>) -> RunningService<RoleClient, ()> {
+async fn connect<M, C, K>(server: IbridgeServer<M, C, K>) -> RunningService<RoleClient, ()>
+where
+    M: MailApi + Send + Sync + 'static,
+    C: CalendarProvider + RemindersProvider + Send + Sync + 'static,
+    K: ContactsProvider + Send + Sync + 'static,
+{
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
         let running = server.serve(server_io).await.expect("server starts");
@@ -869,4 +874,69 @@ async fn mail_text_content_carries_the_sender_subject_and_body() {
             serde_json::from_str(blocks.last().expect("a text block")).expect("the JSON block");
         assert_eq!(Some(&json), result.structured_content.as_ref());
     }
+}
+
+/// Whether the prompt's schema requires the argument.
+fn requires(prompt: &rmcp::model::Prompt, name: &str) -> bool {
+    prompt
+        .arguments
+        .as_ref()
+        .expect("a prompt with arguments")
+        .iter()
+        .any(|argument| argument.name == name && argument.required == Some(true))
+}
+
+/// A server with every service backed lists the prompt templates and says the set is static.
+#[tokio::test]
+async fn prompts_list_with_static_capability() {
+    let client = connect(
+        IbridgeServer::read_write(account(), Arc::new(Scripted::default()))
+            .with_calendar(Arc::new(NoCalendar))
+            .with_contacts(Arc::new(NoContacts)),
+    )
+    .await;
+    let capabilities = client
+        .peer_info()
+        .expect("handshake info")
+        .capabilities
+        .clone();
+    assert_eq!(
+        capabilities
+            .prompts
+            .as_ref()
+            .and_then(|prompts| prompts.list_changed),
+        Some(false),
+        "the prompts capability is static"
+    );
+    let prompts = client.list_all_prompts().await.expect("list prompts");
+    assert!(
+        (4..=6).contains(&prompts.len()),
+        "four to six templates, got {}",
+        prompts.len()
+    );
+    let names: Vec<&str> = prompts.iter().map(|prompt| prompt.name.as_str()).collect();
+    for name in [
+        "summarize_recent_mail",
+        "reply_to_message",
+        "review_upcoming_week",
+        "schedule_event_with_guests",
+        "look_up_contact",
+        "update_contact",
+    ] {
+        assert!(names.contains(&name), "{name} is listed, got {names:?}");
+    }
+    let summarize = prompts
+        .iter()
+        .find(|prompt| prompt.name == "summarize_recent_mail")
+        .expect("the mail summary prompt");
+    assert!(
+        requires(summarize, "sender"),
+        "the sender is required, got {:?}",
+        summarize.arguments
+    );
+    assert!(
+        !requires(summarize, "days"),
+        "the day window is optional, got {:?}",
+        summarize.arguments
+    );
 }

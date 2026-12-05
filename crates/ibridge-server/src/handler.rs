@@ -14,7 +14,11 @@ use ibridge_core::{
 };
 use rmcp::handler::server::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, ErrorData, ResourceContents, Tool};
+use rmcp::model::{
+    CacheScope, CallToolResult, ContentBlock, ErrorData, ListPromptsResult, PaginatedRequestParams,
+    ProtocolVersion, ResourceContents, ServerCapabilities, ServerConfig, Tool,
+};
+use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -1172,13 +1176,44 @@ fn status_summary(status: &AccountStatusOut) -> String {
     clippy::unused_async_trait_impl,
     reason = "the generated tool listing returns without waiting"
 )]
-#[tool_handler(router = self.router, name = "ibridge")]
+#[tool_handler(router = self.router)]
 impl<M, C, K> ServerHandler for IbridgeServer<M, C, K>
 where
     M: MailApi + Send + Sync + 'static,
     C: CalendarProvider + RemindersProvider + Send + Sync + 'static,
     K: ContactsProvider + Send + Sync + 'static,
 {
+    fn get_info(&self) -> ServerConfig {
+        let mut capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_prompts()
+            .build();
+        // The set of prompts never changes while a session is open.
+        if let Some(prompts) = capabilities.prompts.as_mut() {
+            prompts.list_changed = Some(false);
+        }
+        ServerConfig::new(capabilities).with_server_info(rmcp::model::Implementation::new(
+            "ibridge",
+            env!("CARGO_PKG_VERSION"),
+        ))
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        let mut listed = ListPromptsResult::with_all_items(Self::prompt_router().list_all());
+        // The same cache hints the generated tool list carries.
+        if context
+            .protocol_version()
+            .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28)
+        {
+            listed = listed.with_ttl_ms(0).with_cache_scope(CacheScope::Public);
+        }
+        Ok(listed)
+    }
+
     async fn call_tool(
         &self,
         request: rmcp::model::CallToolRequestParams,

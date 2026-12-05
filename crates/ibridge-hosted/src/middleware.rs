@@ -259,6 +259,7 @@ mod tests {
     use crate::oauth::{Access, Evict, OAuthConfig};
     use crate::server::{ScopedServers, ServerSource, mcp_router};
     use crate::store::{IssuedTokens, Scope, Store, ValidatedCredentials};
+    use crate::test_app::rpc_request;
     use crate::test_mail::IdleMail;
 
     const ASP: &str = "abcd-efgh-ijkl-mnop";
@@ -747,6 +748,51 @@ mod tests {
         assert!(
             names.iter().any(|name| name == "mail_send"),
             "a read-write key sees writes, got {names:?}"
+        );
+    }
+
+    async fn list_prompts(app: &Router, bearer: &str) -> Vec<String> {
+        let listing =
+            crate::e2e::send(app, rpc_request(bearer, "prompts/list", None, json!({}))).await;
+        let message = listing.json();
+        message["result"]["prompts"]
+            .as_array()
+            .unwrap_or_else(|| panic!("a prompt list, got {message}"))
+            .iter()
+            .filter_map(|prompt| prompt["name"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn scope_read_only_hides_write_prompts() {
+        let store = Store::memory().await.expect("store");
+        let read_only = tokens(&store, Scope::Read).await;
+        let read_write = api_key(&store, Scope::ReadWrite).await;
+        let app = fixed_app(&store);
+        let read_only = read_only.access.expose_secret();
+
+        assert_eq!(
+            list_prompts(&app, read_only).await,
+            ["summarize_recent_mail"]
+        );
+        assert_eq!(
+            list_prompts(&app, &read_write).await,
+            ["reply_to_message", "summarize_recent_mail"]
+        );
+        let reply = json!({
+            "name": "reply_to_message",
+            "arguments": {"message": "the trip", "reply": "yes"},
+        });
+        let refused = crate::e2e::send(
+            &app,
+            rpc_request(read_only, "prompts/get", Some("reply_to_message"), reply),
+        )
+        .await;
+        let message = refused.json();
+        assert_eq!(
+            message["error"]["code"],
+            json!(-32602),
+            "a read-only grant cannot fetch a write prompt: {message}"
         );
     }
 }

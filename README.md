@@ -26,6 +26,7 @@ iBridge is distributed as source. There are no prebuilt binaries: you build it w
 - **Calendar:** list calendars, search and read events, create, update and delete them, and invite guests (iCloud emails them the invitation, later changes and cancellation).
 - **Contacts:** search and read contacts, create, update and delete them.
 - **Account:** `account_status` reports which services are reachable.
+- **Prompts:** six prompt templates, modelled on the [example prompts](#example-prompts), for clients that show MCP prompts. One is listed only when every tool it names is, so `--read-only` hides those that send, create, or edit.
 
 Tools that change anything are marked as such. Mail, event and contact text reaches the client as plain JSON fields, with hidden characters and hidden HTML removed, and each read tool says where its text comes from.
 

@@ -433,13 +433,12 @@ pub(crate) async fn router_with(
     } else {
         crate::middleware::Gating::Off
     };
+    let mut mcp = crate::middleware::protect(mcp, store.clone(), metadata_url, gating);
+    if let Some(home) = shared.config.home_url_str() {
+        mcp = crate::middleware::send_browsers_home(mcp, home);
+    }
     let router = Router::new()
-        .merge(crate::middleware::protect(
-            mcp,
-            store.clone(),
-            metadata_url,
-            gating,
-        ))
+        .merge(mcp)
         .merge(metadata::routes(&shared))
         .merge(verification::routes(&shared))
         .merge(dcr::routes(&shared))

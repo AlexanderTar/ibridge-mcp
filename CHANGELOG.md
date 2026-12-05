@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - The README and ibridge.fyi list eight example prompts covering mail, calendar, and contacts.
+- The hosted server can send a browser that opens `/mcp` to a home page instead of showing the `401` JSON. Set `IBRIDGE_HOME_URL` to an https origin to turn it on. Only a `GET` that asks for `text/html`, does not ask for `text/event-stream`, and carries no `Authorization` header gets the `302`. MCP clients, and a server with the variable unset, are unchanged.
 - The hosted server can serve the Muse connector verification file. Set `IBRIDGE_MUSE_CHALLENGE` to the token Muse gives (16 to 128 lowercase hex characters), and `/.well-known/muse-challenge/<token>` answers `muse-challenge=<token>` as plain text, with no sign-in. Any other token, or none set, answers 404. Unset it after verifying.
 
 ### Changed

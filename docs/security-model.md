@@ -95,7 +95,7 @@ A client can ask for suggestions while someone fills in a prompt argument (`comp
 - What was typed stays on the server: it matches the names itself and sends no typed text to iCloud.
 - The names read are kept in the server's memory and used again for at most 60 seconds, so that typing does not read iCloud on every key. An older list is not used: it stays in memory until the next completion discards it, or the server drops the account's idle sessions. The names are never written to disk. Like idle mail sessions, they serve every grant of the account with the same scope, so a grant whose password was just revoked at Apple can still get them for up to that minute.
 - Neither the typed text nor a suggestion is logged. A read that fails logs the prompt, the argument, the kind of failure, and the account's database id, and is not tried again for 60 seconds.
-- A completion takes one of the account's four calls at once, and a refused login counts toward revoking the grant, as for a tool call.
+- A completion takes one of the account's four calls at once, and a refused login counts toward revoking the grant, as for a tool call. On the hosted server it also spends the account's budget of 60 a minute, which it shares with tool calls, whether or not it reads iCloud; past the budget the request gets a `429`.
 - An error from iCloud returns no suggestions and no server text.
 
 ## Threat model

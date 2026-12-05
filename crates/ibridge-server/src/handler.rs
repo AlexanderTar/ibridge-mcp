@@ -423,7 +423,12 @@ where
     #[tool(
         title = "List mailboxes",
         description = "Lists mailboxes with their roles and counts.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<MailboxListOut>(),
     )]
     pub async fn mail_list_mailboxes(&self) -> Result<CallToolResult, ErrorData> {
@@ -443,7 +448,12 @@ where
     #[tool(
         title = "Search mail",
         description = "Searches messages, newest first. Subjects are as the sender wrote them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<SearchOut>(),
     )]
     pub async fn mail_search(
@@ -482,7 +492,12 @@ where
     #[tool(
         title = "Get message",
         description = "Fetches one message, including its text and attachment list. The subject and body are as the sender wrote them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<MessageOut>(),
     )]
     pub async fn mail_get_message(
@@ -506,7 +521,12 @@ where
     #[tool(
         title = "Get attachment",
         description = "Fetches one attachment. A PNG, JPEG, GIF or WebP image of at most 1 MiB (1,048,576 bytes) comes back as an image you can see, and a PDF of at most 1 MiB as an embedded document, in one call with offset 0; the structured content then holds only name, content_type and size. Any other binary file, a larger one, a call with an offset, or form \"bytes\" returns a page of up to 16 KiB as base64: in the text by default, or only in structured content bytes_base64 with form \"bytes\", which scripts use. While next_offset is set, call again with offset set to it; decode each page and join them in order to rebuild the file. A 20 MB file is 1,280 pages, about 21 minutes at 60 calls a minute. On the hosted server the first page of a file over 1 MiB also comes with download_url (named in the summary, and in structured content with download_expires_in_seconds): a one-time https link that sends the whole file in one request. Fetch it with curl or a script within 5 minutes, it works once, and anyone who holds it can download that file, so do not share it. mail_save_attachment (local stdio) saves a file in one call. Text is returned as text. The file name and text are as the sender wrote them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<AttachmentOut>(),
     )]
     pub async fn mail_get_attachment(
@@ -588,7 +608,12 @@ where
     #[tool(
         title = "Save attachment to disk",
         description = "Saves one attachment into the download folder and returns the file path. Local installs only.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<SavedAttachmentOut>(),
     )]
     pub async fn mail_save_attachment(
@@ -638,7 +663,12 @@ where
     #[tool(
         title = "Create draft",
         description = "Saves a draft in Drafts.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<IdOut>(),
     )]
     pub async fn mail_create_draft(
@@ -664,7 +694,12 @@ where
     #[tool(
         title = "Send message",
         description = "Sends a message and saves a copy in Sent Messages.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<SendOut>(),
     )]
     pub async fn mail_send(
@@ -791,7 +826,12 @@ where
     #[tool(
         title = "Move message",
         description = "Moves a message to a mailbox or a role.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<MoveOut>(),
     )]
     pub async fn mail_move(
@@ -846,7 +886,12 @@ where
     #[tool(
         title = "Get account status",
         description = "Reports the signed-in address, each service, and the server version.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<AccountStatusOut>(),
     )]
     pub async fn account_status(&self) -> Result<CallToolResult, ErrorData> {

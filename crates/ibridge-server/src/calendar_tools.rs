@@ -151,7 +151,12 @@ where
     #[tool(
         title = "List calendars",
         description = "Lists calendars. Each one says whether it holds events, tasks (reminders) or both. Names are as their owner set them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<CalendarListOut>(),
     )]
     pub async fn calendar_list_calendars(&self) -> Result<CallToolResult, ErrorData> {
@@ -182,7 +187,12 @@ where
     #[tool(
         title = "List events",
         description = "Lists events in a time range over one or more calendars. Repeating events are expanded into their occurrences. Titles, descriptions and attendees are as whoever made the event wrote them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<EventListOut>(),
     )]
     pub async fn calendar_list_events(
@@ -229,7 +239,12 @@ where
     #[tool(
         title = "Get event",
         description = "Fetches one event in full, including attendees and alarms. Titles, descriptions and attendees are as whoever made the event wrote them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<EventOut>(),
     )]
     pub async fn calendar_get_event(
@@ -251,7 +266,12 @@ where
     #[tool(
         title = "Create event",
         description = "Creates an event. Times are ISO-8601 and the time zone is an IANA name. An end is always stored. With attendees, iCloud emails each guest an invitation from the account, so only add guests the user asked to invite. At most 50 guests an event and 20 writes that add guests an hour.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<WriteOut>(),
     )]
     pub async fn calendar_create_event(
@@ -288,7 +308,12 @@ where
     #[tool(
         title = "Update event",
         description = "Changes an event. Needs the etag from the last read; a changed event is refused. Applies to the whole series unless an occurrence is named. If the event has guests, iCloud emails them the change. Attendees replaces the guest list of the whole series: iCloud emails an invitation to each added guest and a cancellation to each removed one, so only change guests the user asked for. Only the organizer can change guests.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<WriteOut>(),
     )]
     pub async fn calendar_update_event(
@@ -351,7 +376,12 @@ where
     #[tool(
         title = "Delete event",
         description = "Deletes an event. Needs the etag from the last read; a changed event is refused. If the event has guests, iCloud emails them a cancellation.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<DeleteOut>(),
     )]
     pub async fn calendar_delete_event(
@@ -374,7 +404,12 @@ where
     #[tool(
         title = "List reminder lists",
         description = "Lists reminder lists. Only old-style lists can be reached; the result says so. Names are as their owner set them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<ReminderListsOut>(),
     )]
     pub async fn reminders_list_lists(&self) -> Result<CallToolResult, ErrorData> {
@@ -406,7 +441,12 @@ where
     #[tool(
         title = "List reminders",
         description = "Lists reminders in one list or all lists. Open reminders only, unless include_completed is set. Titles and notes are as their author wrote them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<RemindersOut>(),
     )]
     pub async fn reminders_list(
@@ -449,7 +489,12 @@ where
     #[tool(
         title = "Create reminder",
         description = "Creates a reminder in a reminder list.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<WriteOut>(),
     )]
     pub async fn reminders_create(
@@ -485,7 +530,12 @@ where
     #[tool(
         title = "Update reminder",
         description = "Changes a reminder, including marking it completed. Needs the etag from the last read; a changed reminder is refused.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<WriteOut>(),
     )]
     pub async fn reminders_update(
@@ -531,7 +581,12 @@ where
     #[tool(
         title = "Delete reminder",
         description = "Deletes a reminder. Needs the etag from the last read; a changed reminder is refused.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<DeleteOut>(),
     )]
     pub async fn reminders_delete(

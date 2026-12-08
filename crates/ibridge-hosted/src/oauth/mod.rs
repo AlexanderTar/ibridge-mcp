@@ -11,7 +11,6 @@ mod dcr;
 mod metadata;
 pub(crate) mod pending;
 mod token;
-mod verification;
 
 #[cfg(test)]
 mod authorize_apple_tests;
@@ -61,7 +60,6 @@ pub struct OAuthConfig {
     allowed: Option<HashSet<String>>,
     behind_proxy: bool,
     contact: Option<String>,
-    muse_challenge: Option<String>,
     home_url: Option<Url>,
     identity: Option<IdentityConfig>,
     billing: Option<BillingConfig>,
@@ -132,7 +130,6 @@ impl OAuthConfig {
             allowed,
             behind_proxy: false,
             contact: None,
-            muse_challenge: None,
             home_url: None,
             identity: None,
             billing: None,
@@ -158,19 +155,6 @@ impl OAuthConfig {
     pub fn contact(mut self, contact: impl Into<String>) -> Self {
         self.contact = Some(contact.into());
         self
-    }
-
-    /// Serves the Muse connector verification file for `token`, a hex challenge
-    /// Muse issued. Muse fetches it from `/.well-known/muse-challenge/<token>`.
-    #[must_use]
-    pub fn muse_challenge(mut self, token: impl Into<String>) -> Self {
-        self.muse_challenge = Some(token.into());
-        self
-    }
-
-    /// The Muse challenge, when the operator set one.
-    pub(crate) fn muse_challenge_token(&self) -> Option<&str> {
-        self.muse_challenge.as_deref()
     }
 
     /// Sends a browser that opens `/mcp` to `url`, the product home page, with a
@@ -440,7 +424,6 @@ pub(crate) async fn router_with(
     let router = Router::new()
         .merge(mcp)
         .merge(metadata::routes(&shared))
-        .merge(verification::routes(&shared))
         .merge(dcr::routes(&shared))
         .merge(authorize::routes(&shared))
         .merge(token::routes(&shared))

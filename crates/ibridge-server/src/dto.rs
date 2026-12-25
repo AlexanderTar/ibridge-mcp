@@ -279,10 +279,43 @@ pub(crate) struct IdOut {
     pub(crate) id: String,
 }
 
+/// How far a sent message got.
+#[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Delivery {
+    /// iCloud's mail server took the message.
+    Accepted,
+}
+
+/// What became of the copy of a sent message in Sent Messages.
+#[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SentCopyOut {
+    /// Saved; `id` names it.
+    Saved,
+    /// Saved, but the server gave no id for it.
+    SavedWithoutId,
+    /// There is no copy.
+    NotSaved,
+    /// There may or may not be a copy.
+    Unknown,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct SendOut {
+    /// Id of the copy in Sent Messages, for the other mail tools. Set only when `sent_copy`
+    /// is `saved`.
     pub(crate) id: Option<String>,
+    /// Set when `sent_copy` is not `saved`. The message was still accepted.
     pub(crate) warning: Option<String>,
+    /// `accepted`: iCloud's mail server took the message, so do not send it again. That is
+    /// not proof it reached the recipient's inbox.
+    pub(crate) delivery: Delivery,
+    /// What became of the copy in Sent Messages.
+    pub(crate) sent_copy: SentCopyOut,
+    /// The `Message-ID` header of the message that was sent. It is not an `id`: no tool
+    /// takes it.
+    pub(crate) message_id: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
@@ -299,10 +332,17 @@ pub(crate) enum UnsubscribeStatus {
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct UnsubscribedOut {
     pub(crate) status: UnsubscribeStatus,
-    /// Id of the copy in Sent Messages, when an email was sent and the copy was saved.
+    /// Id of the copy in Sent Messages. Set only when `sent_copy` is `saved`.
     pub(crate) id: Option<String>,
-    /// Set when the email was sent but the Sent copy was not saved.
+    /// Set when an email was sent and `sent_copy` is not `saved`.
     pub(crate) warning: Option<String>,
+    /// `accepted` when an email was sent: iCloud's mail server took it. That is not proof it
+    /// reached the sender's inbox. Null when no email was sent.
+    pub(crate) delivery: Option<Delivery>,
+    /// What became of the copy in Sent Messages. Null when no email was sent.
+    pub(crate) sent_copy: Option<SentCopyOut>,
+    /// The `Message-ID` header of the email that was sent. Null when no email was sent.
+    pub(crate) message_id: Option<String>,
     /// The sender's web links, as the sender wrote them. Empty when an email was sent.
     pub(crate) links: Vec<String>,
     /// What happened and what is left to do.

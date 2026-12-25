@@ -9,8 +9,8 @@ use std::sync::Arc;
 use ibridge_core::{
     AttachmentRead, CalendarProvider, ContactsProvider, CoreError, Draft, FlagChange, MailSearch,
     Mailbox, MailboxPath, MailboxRole, Message, MessageId, MessageSummary, NATIVE_MAX_BYTES,
-    NativeKind, OneClickFailure, RemindersProvider, Unsubscribe, UnsubscribeMethod, decode, encode,
-    native_kind,
+    NativeKind, OneClickFailure, RemindersProvider, SentCopy, Unsubscribe, UnsubscribeMethod,
+    decode, encode, native_kind,
 };
 use rmcp::handler::server::prompt::PromptContext;
 use rmcp::handler::server::router::prompt::PromptRouter;
@@ -32,15 +32,15 @@ use crate::completions::RecentNames;
 use crate::contacts_tools::{CONTACTS_TOOLS, CONTACTS_WRITE_TOOLS, NoContacts};
 use crate::download::DownloadOffers;
 use crate::dto::{
-    AccountStatusOut, AttachmentForm, AttachmentInfoOut, AttachmentOut, FlagParams, FlagsOut,
-    GetAttachmentParams, GetMessageParams, IdOut, MailboxListOut, MailboxOut, MessageOut, MoveOut,
-    MoveParams, SaveAttachmentParams, SavedAttachmentOut, SearchHitOut, SearchOut, SearchParams,
-    SendOut, SendParams, ServiceOut, ServiceState, UnsubscribeMethodOut, UnsubscribeMethodParam,
-    UnsubscribeOut, UnsubscribeParams, UnsubscribeStatus, UnsubscribedOut,
+    AccountStatusOut, AttachmentForm, AttachmentInfoOut, AttachmentOut, Delivery, FlagParams,
+    FlagsOut, GetAttachmentParams, GetMessageParams, IdOut, MailboxListOut, MailboxOut, MessageOut,
+    MoveOut, MoveParams, SaveAttachmentParams, SavedAttachmentOut, SearchHitOut, SearchOut,
+    SearchParams, SendOut, SendParams, SentCopyOut, ServiceOut, ServiceState, UnsubscribeMethodOut,
+    UnsubscribeMethodParam, UnsubscribeOut, UnsubscribeParams, UnsubscribeStatus, UnsubscribedOut,
 };
 use crate::error_map::{MappedError, map_core_error};
 use crate::failure_log::{CallContext, logged_for, tool_label};
-use crate::mail_api::{MailApi, MailDest, Unsubscribed};
+use crate::mail_api::{MailApi, MailDest, SentMail, Unsubscribed};
 use crate::prompts::PROMPT_TOOLS;
 use crate::sanitize::strip_hidden;
 use crate::save::{safe_name, save_unique};
@@ -48,8 +48,6 @@ use crate::save::{safe_name, save_unique};
 const MAX_IN_FLIGHT: usize = 4;
 const DEFAULT_LIMIT: u32 = 25;
 const MAX_LIMIT: u32 = 100;
-const SENT_COPY_WARNING: &str =
-    "sent, but the copy may not have been saved to Sent Messages; do not send it again";
 const LINK_ONLY_NOTE: &str = "The sender offers only a web link and does not support one-click unsubscribe, so nothing was sent. The link is as the sender wrote it; open it in a browser to unsubscribe.";
 const MAILTO_NOT_SENT: &str = "The sender also offers an unsubscribe email; it was not sent automatically. To send it, call mail_unsubscribe again with `\"method\": \"mailto\"`.";
 const NO_OTHER_ROUTE: &str =
@@ -715,7 +713,8 @@ where
 
     /// Sends a message and saves a copy in Sent Messages.
     ///
-    /// A failed Sent copy is a warning on a successful send, not a failed send.
+    /// A Sent copy that was not confirmed is a warning on a successful send, not a failed
+    /// send.
     ///
     /// # Errors
     ///
@@ -723,7 +722,7 @@ where
     /// and an MCP error when SMTP refuses the message.
     #[tool(
         title = "Send message",
-        description = "Sends a message and saves a copy in Sent Messages.",
+        description = "Sends a message and saves a copy in Sent Messages. A result with `delivery: \"accepted\"` means iCloud's mail server took the message, so do not send it again, whatever `sent_copy` says about the saved copy; it is not proof the message reached the recipient's inbox. A tool error saying the message was not sent means nothing was delivered. A tool error saying delivery is unconfirmed means it may have been delivered: do not send it again until you know it did not arrive.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -739,16 +738,9 @@ where
         self.reject_write()?;
         let draft = draft_from(&params)?;
         let _permit = self.permit().await?;
-        let sent = try_mail!(self.mail.send(&draft).await);
-        let (id, warning, summary) = match sent.id {
-            Some(id) => (Some(encode(&id)), None, "sent".to_owned()),
-            None => (
-                None,
-                Some(SENT_COPY_WARNING.to_owned()),
-                SENT_COPY_WARNING.to_owned(),
-            ),
-        };
-        respond(&SendOut { id, warning }, summary)
+        let out = send_out(try_mail!(self.mail.send(&draft).await));
+        let summary = out.warning.clone().unwrap_or_else(|| "sent".to_owned());
+        respond(&out, summary)
     }
 
     /// Unsubscribes from the sender of a message, like an unsubscribe button in a mail app.
@@ -784,19 +776,19 @@ where
         });
         match try_mail!(self.mail.unsubscribe(&id, method).await) {
             Unsubscribed::Emailed(sent) => {
-                let (id, warning, summary) = match sent.id {
-                    Some(id) => (Some(encode(&id)), None, "unsubscribe email sent".to_owned()),
-                    None => (
-                        None,
-                        Some(SENT_COPY_WARNING.to_owned()),
-                        SENT_COPY_WARNING.to_owned(),
-                    ),
-                };
+                let out = send_out(sent);
+                let summary = out
+                    .warning
+                    .clone()
+                    .unwrap_or_else(|| "unsubscribe email sent".to_owned());
                 respond(
                     &UnsubscribedOut {
                         status: UnsubscribeStatus::Emailed,
-                        id,
-                        warning,
+                        id: out.id,
+                        warning: out.warning,
+                        delivery: Some(out.delivery),
+                        sent_copy: Some(out.sent_copy),
+                        message_id: Some(out.message_id),
                         links: Vec::new(),
                         note: "An unsubscribe email was sent to the sender. The sender decides when it takes effect.".to_owned(),
                     },
@@ -808,6 +800,9 @@ where
                     status: UnsubscribeStatus::OneClick,
                     id: None,
                     warning: None,
+                    delivery: None,
+                    sent_copy: None,
+                    message_id: None,
                     links: Vec::new(),
                     note: ONE_CLICK_NOTE.to_owned(),
                 },
@@ -831,6 +826,9 @@ where
                     status: UnsubscribeStatus::LinkOnly,
                     id: None,
                     warning: None,
+                    delivery: None,
+                    sent_copy: None,
+                    message_id: None,
                     links: links.iter().map(|link| strip_hidden(link)).collect(),
                     note: LINK_ONLY_NOTE.to_owned(),
                 },
@@ -964,6 +962,39 @@ pub(crate) fn created_summary(what: &str, created: &ibridge_core::Created) -> St
         format!(
             "{what} created, but its etag could not be read back. It exists, so do not create it again; list it to get an etag before changing or deleting it"
         )
+    }
+}
+
+/// What a result says about a message SMTP accepted, the same for `mail_send` and for the
+/// mailto route of `mail_unsubscribe`.
+fn send_out(sent: SentMail) -> SendOut {
+    let (sent_copy, warning) = match &sent.copy {
+        SentCopy::Saved(_) => (SentCopyOut::Saved, None),
+        SentCopy::SavedWithoutId(_) => (
+            SentCopyOut::SavedWithoutId,
+            Some(
+                "The message was accepted and a copy was saved to Sent Messages, but the server gave no id for it. Do not send it again.",
+            ),
+        ),
+        SentCopy::NotSaved(_) => (
+            SentCopyOut::NotSaved,
+            Some(
+                "The message was accepted, but no copy of it was saved to Sent Messages. Do not send it again.",
+            ),
+        ),
+        SentCopy::Unknown(_) => (
+            SentCopyOut::Unknown,
+            Some(
+                "The message was accepted, but it is not known whether a copy was saved to Sent Messages. Do not send it again.",
+            ),
+        ),
+    };
+    SendOut {
+        id: sent.copy.id().map(encode),
+        warning: warning.map(str::to_owned),
+        delivery: Delivery::Accepted,
+        sent_copy,
+        message_id: sent.message_id,
     }
 }
 

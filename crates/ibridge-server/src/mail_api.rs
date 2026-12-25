@@ -4,7 +4,7 @@
 
 use ibridge_core::{
     Attachment, CoreError, Draft, FlagChange, MailSearch, Mailbox, MailboxPath, MailboxRole,
-    Message, MessageId, MessageSummary, OneClickFailure, UnsubscribeMethod,
+    Message, MessageId, MessageSummary, OneClickFailure, SentCopy, UnsubscribeMethod,
 };
 
 /// One page of search hits, plus how many messages were skipped.
@@ -39,10 +39,10 @@ pub struct MailPart {
 /// A message SMTP accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SentMail {
-    /// Id of the copy in Sent Messages.
-    ///
-    /// `None` when the message was delivered and the Sent append failed.
-    pub id: Option<MessageId>,
+    /// The `Message-ID` header of the transmitted message, angle brackets included.
+    pub message_id: String,
+    /// What became of the copy in Sent Messages.
+    pub copy: SentCopy,
 }
 
 /// What unsubscribing from a message did.
@@ -138,7 +138,7 @@ pub trait MailApi {
     /// Returns [`CoreError`] when the draft cannot be saved.
     async fn create_draft(&self, draft: &Draft) -> Result<MessageId, CoreError>;
 
-    /// Sends a message. `id: None` means SMTP accepted it and the Sent copy failed.
+    /// Sends a message. `Ok` means SMTP accepted it, whatever became of the Sent copy.
     ///
     /// # Errors
     ///

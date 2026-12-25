@@ -6,9 +6,10 @@
 use std::sync::{Arc, Mutex};
 
 use ibridge_core::{
-    AppleId, Attachment, AttachmentInfo, CalendarProvider, ContactsProvider, CoreError, Draft,
-    FlagChange, MailSearch, Mailbox, Message, MessageId, MessageSummary, OneClickFailure,
-    RemindersProvider, Uid, UidValidity, Unsubscribe, UnsubscribeMail, UnsubscribeMethod, encode,
+    AppleId, Attachment, AttachmentInfo, CalendarProvider, ContactsProvider, CopyFailure, CopyStep,
+    CoreError, Draft, FlagChange, MailSearch, Mailbox, Message, MessageId, MessageSummary,
+    OneClickFailure, RemindersProvider, SentCopy, Uid, UidValidity, Unsubscribe, UnsubscribeMail,
+    UnsubscribeMethod, encode,
 };
 use ibridge_server::{
     AccountSnapshot, IbridgeServer, MailApi, MailBody, MailDest, MailHitPage, MailPart, NoCalendar,
@@ -48,6 +49,26 @@ fn message_id() -> MessageId {
         mailbox: ibridge_core::MailboxPath::try_from("INBOX").expect("inbox path"),
         validity: UidValidity::try_from(7).expect("validity"),
         uid: Uid::try_from(42).expect("uid"),
+    }
+}
+
+/// The `Message-ID` the scripted backend says it transmitted.
+const SENT_MESSAGE_ID: &str = "<1@ibridge>";
+
+/// An accepted send whose Sent copy ended as `sent_copy` names; any other name is not saved.
+fn accepted(sent_copy: &str) -> SentMail {
+    let failure = CopyFailure {
+        step: CopyStep::Append,
+        kind: "network",
+    };
+    SentMail {
+        message_id: SENT_MESSAGE_ID.to_owned(),
+        copy: match sent_copy {
+            "saved" => SentCopy::Saved(message_id()),
+            "saved_without_id" => SentCopy::SavedWithoutId(failure),
+            "unknown" => SentCopy::Unknown(failure),
+            _ => SentCopy::NotSaved(failure),
+        },
     }
 }
 
@@ -145,7 +166,7 @@ impl MailApi for Scripted {
             from: draft.from.clone(),
             reply_to: draft.reply_to.clone(),
         });
-        Ok(SentMail { id: None })
+        Ok(accepted(&draft.subject))
     }
 
     async fn unsubscribe(
@@ -162,14 +183,14 @@ impl MailApi for Scripted {
             .expect("unsubscribed lock")
             .push(id.clone());
         match id.uid.get() {
-            42 => Ok(Unsubscribed::Emailed(SentMail {
-                id: Some(message_id()),
-            })),
+            42 => Ok(Unsubscribed::Emailed(accepted("saved"))),
             43 => Ok(Unsubscribed::NotOffered),
             44 => Ok(Unsubscribed::Links(vec![
                 "https://example.com/u?id=9\u{200B}\u{E0049}".to_owned(),
             ])),
-            45 => Ok(Unsubscribed::Emailed(SentMail { id: None })),
+            45 => Ok(Unsubscribed::Emailed(accepted("not_saved"))),
+            50 => Ok(Unsubscribed::Emailed(accepted("saved_without_id"))),
+            51 => Ok(Unsubscribed::Emailed(accepted("unknown"))),
             46 => Ok(Unsubscribed::OneClicked),
             47 => Ok(Unsubscribed::OneClickFailed {
                 failure: OneClickFailure::Rejected,
@@ -354,19 +375,77 @@ async fn e2e_unsubscribe_reports_the_email_it_sent() {
         }],
         "the backend is asked about the message id and nothing else"
     );
-    let warned = call(
-        &client,
-        "mail_unsubscribe",
-        serde_json::json!({ "id": id_with_uid(45) }),
-    )
+}
+
+/// What an accepted send says, for `mail_send` and for the mailto route of
+/// `mail_unsubscribe`, for each way the Sent copy can end.
+#[tokio::test]
+async fn e2e_an_accepted_send_says_what_became_of_the_sent_copy() {
+    let client = connect(IbridgeServer::read_write(
+        account(),
+        Arc::new(Scripted::default()),
+    ))
     .await;
-    let out = warned.structured_content.expect("structured content");
-    assert_eq!(out["status"], "emailed");
-    assert_eq!(out["id"], serde_json::Value::Null);
+    let mut warnings = Vec::new();
+    for (sent_copy, uid) in [
+        ("saved", 42),
+        ("saved_without_id", 50),
+        ("not_saved", 45),
+        ("unknown", 51),
+    ] {
+        let sent = call(
+            &client,
+            "mail_send",
+            serde_json::json!({ "to": ["bob@example.com"], "subject": sent_copy, "body": "Hello" }),
+        )
+        .await;
+        let unsubscribed = call(
+            &client,
+            "mail_unsubscribe",
+            serde_json::json!({ "id": id_with_uid(uid) }),
+        )
+        .await;
+        let id = if sent_copy == "saved" {
+            serde_json::json!(encode(&message_id()))
+        } else {
+            serde_json::Value::Null
+        };
+        let [sent_out, unsubscribed_out] = [&sent, &unsubscribed].map(|result| {
+            assert_eq!(result.is_error, Some(false), "{sent_copy}: {result:?}");
+            let out = result.structured_content.clone().expect("structured");
+            assert_eq!(out["delivery"], "accepted", "{sent_copy}: {out}");
+            assert_eq!(out["sent_copy"], sent_copy, "{out}");
+            assert_eq!(out["message_id"], SENT_MESSAGE_ID, "{sent_copy}: {out}");
+            assert_eq!(out["id"], id, "{sent_copy}: only a copy's handle, {out}");
+            out
+        });
+        assert_eq!(
+            sent_out["warning"], unsubscribed_out["warning"],
+            "{sent_copy}: the two tools warn in the same words"
+        );
+        let Some(warning) = sent_out["warning"].as_str() else {
+            assert_eq!(sent_copy, "saved", "only a saved copy has no warning");
+            continue;
+        };
+        assert!(
+            warning.contains("accepted") && warning.to_lowercase().contains("do not send it again"),
+            "{sent_copy}: says the message is gone and must not be resent, got {warning:?}"
+        );
+        for result in [&sent, &unsubscribed] {
+            assert_eq!(
+                text_blocks(result).first().map(String::as_str),
+                Some(warning),
+                "{sent_copy}: the text the model reads leads with the warning"
+            );
+        }
+        warnings.push(warning.to_owned());
+    }
+    warnings.sort_unstable();
+    warnings.dedup();
     assert_eq!(
-        out["warning"].as_str(),
-        Some("sent, but the copy may not have been saved to Sent Messages; do not send it again"),
-        "a failed Sent copy is a warning on a sent email, got {out}"
+        warnings.len(),
+        3,
+        "each case reads differently: {warnings:?}"
     );
 }
 
@@ -404,6 +483,13 @@ async fn e2e_unsubscribe_link_only_returns_the_link_and_sends_nothing() {
     assert_eq!(result.is_error, Some(false), "not an error: {result:?}");
     let out = result.structured_content.expect("structured content");
     assert_eq!(out["status"], "link_only", "got {out}");
+    for field in ["delivery", "sent_copy", "message_id"] {
+        assert_eq!(
+            out[field],
+            serde_json::Value::Null,
+            "no email, so no {field}: {out}"
+        );
+    }
     assert_eq!(
         out["links"],
         serde_json::json!(["https://example.com/u?id=9"]),
@@ -437,6 +523,13 @@ async fn e2e_unsubscribe_reports_an_accepted_one_click_post() {
     assert_eq!(result.is_error, Some(false), "not an error: {result:?}");
     let out = result.structured_content.expect("structured content");
     assert_eq!(out["status"], "one_click", "got {out}");
+    for field in ["delivery", "sent_copy", "message_id"] {
+        assert_eq!(
+            out[field],
+            serde_json::Value::Null,
+            "no email, so no {field}: {out}"
+        );
+    }
     assert_eq!(out["id"], serde_json::Value::Null);
     assert_eq!(out["links"], serde_json::json!([]));
     assert!(

@@ -687,7 +687,7 @@ expression: tools
   {
     "name": "mail_send",
     "title": "Send message",
-    "description": "Sends a message and saves a copy in Sent Messages.",
+    "description": "Sends a message and saves a copy in Sent Messages. A result with `delivery: \"accepted\"` means iCloud's mail server took the message, so do not send it again, whatever `sent_copy` says about the saved copy; it is not proof the message reached the recipient's inbox. A tool error saying the message was not sent means nothing was delivered. A tool error saying delivery is unconfirmed means it may have been delivered: do not send it again until you know it did not arrive.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -731,15 +731,66 @@ expression: tools
       "type": "object"
     },
     "outputSchema": {
+      "$defs": {
+        "Delivery": {
+          "description": "How far a sent message got.",
+          "oneOf": [
+            {
+              "const": "accepted",
+              "description": "iCloud's mail server took the message.",
+              "type": "string"
+            }
+          ]
+        },
+        "SentCopyOut": {
+          "description": "What became of the copy of a sent message in Sent Messages.",
+          "oneOf": [
+            {
+              "const": "saved",
+              "description": "Saved; `id` names it.",
+              "type": "string"
+            },
+            {
+              "const": "saved_without_id",
+              "description": "Saved, but the server gave no id for it.",
+              "type": "string"
+            },
+            {
+              "const": "not_saved",
+              "description": "There is no copy.",
+              "type": "string"
+            },
+            {
+              "const": "unknown",
+              "description": "There may or may not be a copy.",
+              "type": "string"
+            }
+          ]
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
+        "delivery": {
+          "$ref": "#/$defs/Delivery",
+          "description": "`accepted`: iCloud's mail server took the message, so do not send it again. That is\nnot proof it reached the recipient's inbox."
+        },
         "id": {
+          "description": "Id of the copy in Sent Messages, for the other mail tools. Set only when `sent_copy`\nis `saved`.",
           "type": [
             "string",
             "null"
           ]
         },
+        "message_id": {
+          "description": "The `Message-ID` header of the message that was sent. It is not an `id`: no tool\ntakes it.",
+          "type": "string"
+        },
+        "sent_copy": {
+          "$ref": "#/$defs/SentCopyOut",
+          "description": "What became of the copy in Sent Messages."
+        },
         "warning": {
+          "description": "Set when `sent_copy` is not `saved`. The message was still accepted.",
           "type": [
             "string",
             "null"
@@ -748,7 +799,10 @@ expression: tools
       },
       "required": [
         "id",
-        "warning"
+        "warning",
+        "delivery",
+        "sent_copy",
+        "message_id"
       ],
       "type": "object"
     },
@@ -858,6 +912,41 @@ expression: tools
     },
     "outputSchema": {
       "$defs": {
+        "Delivery": {
+          "description": "How far a sent message got.",
+          "oneOf": [
+            {
+              "const": "accepted",
+              "description": "iCloud's mail server took the message.",
+              "type": "string"
+            }
+          ]
+        },
+        "SentCopyOut": {
+          "description": "What became of the copy of a sent message in Sent Messages.",
+          "oneOf": [
+            {
+              "const": "saved",
+              "description": "Saved; `id` names it.",
+              "type": "string"
+            },
+            {
+              "const": "saved_without_id",
+              "description": "Saved, but the server gave no id for it.",
+              "type": "string"
+            },
+            {
+              "const": "not_saved",
+              "description": "There is no copy.",
+              "type": "string"
+            },
+            {
+              "const": "unknown",
+              "description": "There may or may not be a copy.",
+              "type": "string"
+            }
+          ]
+        },
         "UnsubscribeStatus": {
           "oneOf": [
             {
@@ -880,8 +969,19 @@ expression: tools
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Delivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`accepted` when an email was sent: iCloud's mail server took it. That is not proof it\nreached the sender's inbox. Null when no email was sent."
+        },
         "id": {
-          "description": "Id of the copy in Sent Messages, when an email was sent and the copy was saved.",
+          "description": "Id of the copy in Sent Messages. Set only when `sent_copy` is `saved`.",
           "type": [
             "string",
             "null"
@@ -894,15 +994,33 @@ expression: tools
           },
           "type": "array"
         },
+        "message_id": {
+          "description": "The `Message-ID` header of the email that was sent. Null when no email was sent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "note": {
           "description": "What happened and what is left to do.",
           "type": "string"
+        },
+        "sent_copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SentCopyOut"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What became of the copy in Sent Messages. Null when no email was sent."
         },
         "status": {
           "$ref": "#/$defs/UnsubscribeStatus"
         },
         "warning": {
-          "description": "Set when the email was sent but the Sent copy was not saved.",
+          "description": "Set when an email was sent and `sent_copy` is not `saved`.",
           "type": [
             "string",
             "null"
@@ -913,6 +1031,9 @@ expression: tools
         "status",
         "id",
         "warning",
+        "delivery",
+        "sent_copy",
+        "message_id",
         "links",
         "note"
       ],

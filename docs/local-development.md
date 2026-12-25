@@ -56,20 +56,40 @@ Traps:
 - `--stress-count` runs the whole filtered set each iteration. A failure's name tells which test; do not assume it is the one named in CI. The rotation test failed too.
 - A fixed `std::thread::sleep` in a test is also a guess, not a fix. Wait for the signal.
 
+## Temporary files in tests
+
+Never name a temporary path by the time or the process id. Use `tempfile` (`tempfile::tempdir()` or `NamedTempFile`), which creates the path exclusively and removes it on drop. It is a workspace dependency; add `tempfile.workspace = true` to the crate's `[dev-dependencies]` if it is not there.
+
+Why: nextest runs each test in its own process, many at once, and the system clock is coarser than its nanosecond unit suggests (macOS moves in whole microseconds). Two processes can read the same value. `create_dir_all` then succeeds for both, and they share one directory. The store tests in `crates/ibridge-hosted/src/store/mod.rs` named theirs `ibridge-store-<nanos>` and failed this way, with `table accounts already exists`.
+
+Find a collision by repeating the tests:
+
+```sh
+cargo nextest run -p ibridge-hosted -E 'test(/store::tests/)' --stress-count 100
+```
+
+Traps:
+
+- It looks like a broken migration. The error comes from whichever test lost the race, so the failing test changes between runs. Check how the path is named before reading the schema code.
+- One run usually passes. The failure above first showed on iteration 53.
+- A counter in a `static` does not help: each test is a separate process.
+
 ## IMAP pool: never reuse a session whose stream ended
 
 **Cause.** When async-imap's parser rejects a reply line, it ends that connection's stream for good: `ImapStream` sets `read_closed` and every later read returns `None` (`imap_stream.rs`, `poll_next`). `run_checked` reports this as `Ok(Checked { unparsed: true })`, so a search that hits one unreadable message returns normally with `warnings` set. If the caller then puts the session back in the pool, every later call on that account fails at once. `select` and `status` return default values on an ended stream, not errors, so a search then fails with `Protocol` (no `UIDVALIDITY`) and a mailbox list fails with `Network`. The client sees a bare "internal error" until the connection is dropped, and an agent that polls mail keeps it alive.
 
 **Rules** (`crates/ibridge-mail/src/imap/pool.rs`):
 
-- Every call that leases a session ends with `lease.settle(result)`, never `lease.release()`. `settle` puts the session back only when the stream is good. It drops the lease, which frees the slot without reuse, after `CoreError::Network` or after any command that came back unparsed. `Protocol` and `RateLimited` come from a tagged `NO` or `BAD`, so the session stays. `map_command` also maps a parse error from a direct async-imap call (`select`, `status`, `capabilities`) to `Protocol`, which `settle` keeps; only the `NOOP` probe below catches that session.
+- Every call that leases a session ends with `lease.settle(result)`, never `lease.release()`. `settle` puts the session back only when the stream is good. It drops the lease, which frees the slot without reuse, after `CoreError::Network` or after any command that came back unparsed. `Refused` and `RateLimited` come from a tagged `NO` or `BAD`, so the session stays. `map_command` also maps a `ImapError::Parse` from a direct async-imap call (`select`, `status`) to `Protocol`, which `settle` keeps; only the `NOOP` probe below catches that session. A dead stream seen by such a call is `ImapError::Io`, which maps to `Network`: the `STATUS` loop in `list_with` returns it, so `settle` drops the session (it used to count the folder as empty).
 - Run commands with `lease.run(...)`, not `run_checked(session, ...)`. `Lease::run` is what records an unparsed reply on the lease. `lease.release()` stays only for code that has not run a command.
 - `ImapPool::reuse` probes an idle session with a `NOOP` read through `run_checked`. Never use `Session::noop()` for this: in async-imap 0.12 `parse_noop` returns `Ok(())` when the stream yields `None` (`parse.rs`), so `noop()` passes on an ended stream. The probe is the backstop for the silent `select` and `status` cases, which `settle` cannot see.
+- Never match a parse failure or `THROTTLED` against an error's text. async-imap's `read_response` fails with `io::Error::other` whose text is the parse error and the unread buffer, so `to_string()` copies up to 110 KiB of mail and mail that holds the word `THROTTLED` would read as a rate limit. `is_parse_failure` checks the error kind and that a payload exists; `throttled` reads only the text of a server `NO` or `BAD`.
 - Never print or log the parse error's `Display` or `Debug`. async-imap formats it as `"{:?} during parsing of {:?}"` with the whole unread buffer, which is mail content and can be about 110 KiB. Record the command, the UID and the error kind only.
 
 **Tests.** `crates/ibridge-mail/src/imap/pool.rs`, module `tests`:
 
 - `search_after_an_unparsed_reply_logs_in_again`, `get_message_after_an_unparsed_reply_logs_in_again`, `list_mailboxes_after_an_unparsed_reply_logs_in_again` and `a_write_after_an_unparsed_reply_logs_in_again` use `FakeScript { corrupt_fetch_once: true, .. }` (only the first inbox `FETCH` is corrupt, on any connection). `list_mailboxes_with_an_unparsed_list_reply_logs_in_again` does the same for the `LIST` itself with `corrupt_list_once`. They assert a second `LOGIN` and that no `NOOP` came before it, so they fail when `settle` stops discarding even though the `NOOP` probe would catch the dead session later.
+- `a_network_failure_in_the_status_loop_drops_the_session` and `a_parse_error_that_holds_the_word_throttled_is_not_rate_limited` use `corrupt_status_once`, and `a_write_whose_own_reply_is_unparsed_ends_the_session` uses `corrupt_write_once`, the same way.
 - `settle_discards_the_session_only_after_a_network_failure` is the keep/discard table; `a_clean_refusal_keeps_the_session` covers a tagged `NO`.
 - `a_session_whose_stream_ended_is_not_reused` releases a lease directly after an unparsed reply and asserts the probe fails it.
 

@@ -12,19 +12,20 @@ mod mail;
 pub use account::AppleId;
 pub use calendar::{
     Calendar, CalendarProvider, CompletedFilter, Event, EventDraft, EventList, EventQuery,
-    Reminder, ReminderDraft, ReminderList, ReminderPage, RemindersProvider, UPGRADED_LISTS_NOTE,
-    UpdateScope,
+    MAX_NAMED_SKIPS, Reminder, ReminderDraft, ReminderList, ReminderPage, RemindersProvider,
+    SkipReason, Skipped, UPGRADED_LISTS_NOTE, UpdateScope,
 };
 pub use contacts::{
     Contact, ContactDraft, ContactList, ContactQuery, ContactUpdate, ContactsProvider, GroupChange,
-    GroupRef, LabeledValue,
+    GroupRef, LabeledValue, MAX_CONTACT_HITS,
 };
 pub use error::{CoreError, IdError, ParseError};
-pub use ids::{ETag, ResourcePath, decode, decode_resource, encode, encode_resource};
+pub use ids::{Created, ETag, ResourcePath, decode, decode_resource, encode, encode_resource};
 pub use mail::{
-    Attachment, AttachmentInfo, Draft, FlagChange, MailPage, MailProvider, MailSearch, Mailbox,
-    MailboxPath, MailboxRole, Message, MessageId, MessageSummary, OneClickFailure, Uid,
-    UidValidity, Unsubscribe, UnsubscribeMail, UnsubscribeMethod,
+    Attachment, AttachmentInfo, AttachmentRead, Draft, FlagChange, MailPage, MailProvider,
+    MailSearch, Mailbox, MailboxPath, MailboxRole, Message, MessageId, MessageSummary,
+    NATIVE_MAX_BYTES, NativeKind, OneClickFailure, Uid, UidValidity, Unsubscribe, UnsubscribeMail,
+    UnsubscribeMethod, native_kind,
 };
 
 #[cfg(test)]
@@ -104,7 +105,7 @@ mod provider_tests {
             &self,
             _calendar: &super::ResourcePath,
             _draft: &super::EventDraft,
-        ) -> Result<super::ResourcePath, CoreError> {
+        ) -> Result<super::Created, CoreError> {
             Err(CoreError::Unsupported("null"))
         }
         async fn update_event(
@@ -147,7 +148,7 @@ mod provider_tests {
             &self,
             _list: &super::ResourcePath,
             _draft: &super::ReminderDraft,
-        ) -> Result<super::ResourcePath, CoreError> {
+        ) -> Result<super::Created, CoreError> {
             Err(CoreError::Unsupported("null"))
         }
         async fn update(
@@ -178,10 +179,7 @@ mod provider_tests {
         async fn get(&self, _path: &super::ResourcePath) -> Result<super::Contact, CoreError> {
             Err(CoreError::Unsupported("null"))
         }
-        async fn create(
-            &self,
-            _draft: &super::ContactDraft,
-        ) -> Result<super::ResourcePath, CoreError> {
+        async fn create(&self, _draft: &super::ContactDraft) -> Result<super::Created, CoreError> {
             Err(CoreError::Unsupported("null"))
         }
         async fn update(
@@ -326,6 +324,32 @@ mod tests {
             );
         }
         assert!(ResourcePath::try_from("calendars/home/event.ics").is_ok());
+    }
+
+    #[test]
+    fn resource_path_keeps_a_name_that_holds_a_colon_or_a_percent_sign() {
+        // The path is the decoded name iCloud gave the file, so a `%` in it is a plain
+        // character and a name may hold a colon.
+        for path in [
+            "home/51197-1665691200@https:%2Fwww.example.co.uk.ics",
+            "home/100%.ics",
+            "home/a%zz.ics",
+        ] {
+            assert!(
+                ResourcePath::try_from(path).is_ok(),
+                "{path} is a real file name and must be kept"
+            );
+        }
+        for path in [
+            "home/x%2f..%2fy",
+            "home/https:%2F%2Fevil.example/a",
+            "home/a%5c..%5cb",
+        ] {
+            assert!(
+                ResourcePath::try_from(path).is_err(),
+                "{path} must still be rejected"
+            );
+        }
     }
 
     proptest! {

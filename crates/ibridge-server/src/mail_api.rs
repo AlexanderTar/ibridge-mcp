@@ -102,7 +102,8 @@ pub trait MailApi {
     /// Returns [`CoreError`] when the message cannot be read.
     async fn get_message(&self, id: &MessageId, offset: usize) -> Result<MailBody, CoreError>;
 
-    /// Fetches one attachment. `offset` is a Unicode scalar index into a text part.
+    /// Fetches one attachment. `offset` is a Unicode scalar index into a text part, or a byte
+    /// offset into a binary one. `read` says whether an image may come back whole.
     ///
     /// # Errors
     ///
@@ -112,6 +113,7 @@ pub trait MailApi {
         id: &MessageId,
         part: &str,
         offset: usize,
+        read: ibridge_core::AttachmentRead,
     ) -> Result<MailPart, CoreError>;
 
     /// Fetches every decoded byte of one attachment, for saving to disk.

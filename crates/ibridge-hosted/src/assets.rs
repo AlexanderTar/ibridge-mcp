@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The stylesheet and icons the pages link, served by the server itself.
+//! The stylesheet, font and icons the pages use, served by the server itself.
 //!
 //! They are compiled in, so a self-hosted server needs no other site for its look, and the
 //! pages make no outside request. The stylesheet is the design system in `site/design`
@@ -39,6 +39,9 @@ const APPLE_LOGO_CSS: &str = "
 :root[data-theme=\"dark\"] { --apple-logo: url(/static/apple-logo-black.svg); }
 .btn-apple::before { content: \"\"; flex: none; width: 56px; height: 56px; margin: -6px -6px -6px -14px; background: var(--apple-logo) center / 56px 56px no-repeat; }
 ";
+/// The typeface the stylesheet's `@font-face` names with a relative `url()`, so it is served
+/// next to the stylesheet. Its licence (SIL OFL 1.1) is `assets/design/OFL-Outfit.txt`.
+const FONT: &[u8] = include_bytes!("../assets/design/outfit.woff2");
 const FAVICON: &str = include_str!("../assets/design/b-cloud-arch-favicon.svg");
 /// The icon at the server root: a full-bleed square with solid colours. Claude's connector
 /// list ignores the transparent, colour-scheme-aware `FAVICON`, so the root files are a tile.
@@ -76,6 +79,10 @@ pub(crate) fn routes() -> Router {
         .route(
             "/static/ibridge.css",
             get(|| async { asset("text/css; charset=utf-8", stylesheet().as_bytes()) }),
+        )
+        .route(
+            "/static/outfit.woff2",
+            get(|| async { asset("font/woff2", FONT) }),
         )
         .route(
             "/static/favicon.svg",

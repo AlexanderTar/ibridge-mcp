@@ -25,17 +25,19 @@ use std::time::{Duration, SystemTime};
 
 use ibridge_auth::{LoginLog, with_call_credentials};
 use ibridge_core::{AppleId, CalendarProvider, ContactsProvider, RemindersProvider};
-use ibridge_server::{AccountSnapshot, IbridgeServer, MailApi, ServiceStatus};
+use ibridge_server::{AccountSnapshot, IbridgeServer, MailApi, ServiceStatus, log_failure};
 use rmcp::RoleServer;
 use rmcp::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CompleteRequestParams, CompleteResult,
+    ContentBlock, ErrorData, GetPromptRequestParams, GetPromptResponse, ListPromptsResult,
     ListToolsResult, PaginatedRequestParams, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
+use crate::download::{LinkOffers, with_grant};
 use crate::middleware::CallAuth;
 use crate::server::{ScopedServers, ServerSource, call_auth};
 use crate::store::{GrantId, Services, Store};
@@ -115,7 +117,7 @@ impl Gate {
 struct Watch {
     store: Store,
     account_url: String,
-    clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
+    clock: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
 
 /// The cache's entries: one per account and per set of services its grants found on.
@@ -135,22 +137,29 @@ pub struct Account<S> {
 }
 
 impl Watch {
-    /// A call's login was refused. Counts it against the grant, and tells the user where to reconnect.
-    async fn rejected(
+    /// Counts a refused or accepted login of a request against or for the grant.
+    async fn count(&self, gate: &Gate, grant: GrantId, log: &LoginLog) {
+        // A store fault must neither hide the auth error the caller needs to see, nor fail
+        // a call that worked.
+        if log.rejected() && !log.accepted() {
+            if self
+                .store
+                .note_auth_failure(grant, (self.clock)())
+                .await
+                .unwrap_or(false)
+            {
+                (gate.evict)();
+            }
+        } else if log.accepted() {
+            let _ = self.store.note_auth_success(grant).await;
+        }
+    }
+
+    /// Tells the user of a call whose login was refused where to reconnect.
+    fn reconnect_hint(
         &self,
-        gate: &Gate,
-        grant: GrantId,
         result: Result<CallToolResponse, ErrorData>,
     ) -> Result<CallToolResponse, ErrorData> {
-        // A store fault must not hide the auth error the caller needs to see.
-        if self
-            .store
-            .note_auth_failure(grant, (self.clock)())
-            .await
-            .unwrap_or(false)
-        {
-            (gate.evict)();
-        }
         match result {
             Ok(CallToolResponse::Complete(done)) if done.is_error == Some(true) => {
                 Ok(CallToolResponse::Complete(CallToolResult::error(vec![
@@ -177,6 +186,32 @@ impl std::fmt::Debug for Gate {
     }
 }
 
+impl<S: ServerHandler> Account<S> {
+    /// Runs `request`, which may read the account: one of the account's four at once, with
+    /// the call's own password visible to the providers and its login counted. Also says
+    /// whether the login was refused.
+    async fn with_login<T>(
+        &self,
+        call: &CallAuth,
+        request: impl Future<Output = T>,
+    ) -> Result<(T, bool), ErrorData> {
+        let (credentials, grant) = (Arc::clone(call.credentials()), call.grant());
+        let _permit = self
+            .gate
+            .permits
+            .acquire()
+            .await
+            .map_err(|_| ErrorData::internal_error("internal error", None))?;
+        // The password is visible to the providers for this call, and to nothing after it.
+        let log = Arc::new(LoginLog::new());
+        let result =
+            with_call_credentials(credentials, Arc::clone(&log), with_grant(grant, request)).await;
+        self.gate.touch();
+        self.watch.count(&self.gate, grant, &log).await;
+        Ok((result, log.rejected() && !log.accepted()))
+    }
+}
+
 impl<S: ServerHandler> ServerHandler for Account<S> {
     fn get_info(&self) -> ServerConfig {
         self.inner.get_info()
@@ -190,34 +225,55 @@ impl<S: ServerHandler> ServerHandler for Account<S> {
         self.inner.list_tools(request, context).await
     }
 
+    async fn list_prompts(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        self.inner.list_prompts(request, context).await
+    }
+
+    // A prompt is static text: it needs no password and no call permit.
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        self.inner.get_prompt(request, context).await
+    }
+
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let call = call_auth(&context)?;
-        let (credentials, grant) = (Arc::clone(call.credentials()), call.grant());
-        let _permit = self
-            .gate
-            .permits
-            .acquire()
+        // The inner server logs what fails inside it. This logs what stops a call first.
+        let tool = request.name.to_string();
+        let refused = |error: ErrorData| {
+            log_failure(&tool, &error);
+            error
+        };
+        let call = call_auth(&context).map_err(refused)?.clone();
+        let (result, login_refused) = self
+            .with_login(&call, self.inner.call_tool(request, context))
             .await
-            .map_err(|_| ErrorData::internal_error("internal error", None))?;
-        // The password is visible to the providers for this call, and to nothing after it.
-        let log = Arc::new(LoginLog::new());
-        let mut result = with_call_credentials(
-            credentials,
-            Arc::clone(&log),
-            self.inner.call_tool(request, context),
-        )
-        .await;
-        self.gate.touch();
-        if log.rejected() && !log.accepted() {
-            result = self.watch.rejected(&self.gate, grant, result).await;
-        } else if log.accepted() {
-            // A store fault must not fail a call that worked.
-            let _ = self.watch.store.note_auth_success(grant).await;
+            .map_err(refused)?;
+        if login_refused {
+            self.watch.reconnect_hint(result)
+        } else {
+            result
         }
+    }
+
+    async fn complete(
+        &self,
+        request: CompleteRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CompleteResult, ErrorData> {
+        let call = call_auth(&context)?.clone();
+        let (result, _login_refused) = self
+            .with_login(&call, self.inner.complete(request, context))
+            .await?;
         result
     }
 }
@@ -240,6 +296,8 @@ pub struct AccountCache<B: Backend> {
     backend: B,
     idle: Duration,
     watch: Arc<Watch>,
+    /// Where download links point, such as `https://mcp.ibridge.fyi/download/`, when they are on.
+    download_base: Option<String>,
     entries: Arc<Mutex<Entries<AccountServer<B>>>>,
 }
 
@@ -256,10 +314,19 @@ impl<B: Backend> AccountCache<B> {
             watch: Arc::new(Watch {
                 store,
                 account_url,
-                clock: Box::new(SystemTime::now),
+                clock: Arc::new(SystemTime::now),
             }),
+            download_base: None,
             entries: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Turns on one-time download links for large attachments. A link is `base` and the
+    /// link's secret, so `base` ends with a slash and names the download route.
+    #[must_use]
+    pub(crate) fn download_links_at(mut self, base: String) -> Self {
+        self.download_base = Some(base);
+        self
     }
 
     /// Drops an account's providers after `idle` with no calls.
@@ -276,9 +343,19 @@ impl<B: Backend> AccountCache<B> {
         self.watch = Arc::new(Watch {
             store: self.watch.store.clone(),
             account_url: self.watch.account_url.clone(),
-            clock: Box::new(clock),
+            clock: Arc::new(clock),
         });
         self
+    }
+
+    /// The cache's clock, which a test can run ahead of the real one.
+    pub(crate) fn now(&self) -> SystemTime {
+        (self.watch.clock)()
+    }
+
+    /// A mail backend for `apple_id` that holds no password, for a caller that brings one.
+    pub(crate) fn mail(&self, apple_id: &AppleId) -> Arc<B::Mail> {
+        self.backend.open(apple_id).mail
     }
 
     /// How many accounts are cached.
@@ -306,29 +383,42 @@ impl<B: Backend> AccountCache<B> {
             .retain(|(owner, _), _| owner != apple_id);
     }
 
-    /// Closes idle accounts on a timer, so a quiet server does not keep sockets open.
+    /// Closes idle accounts and drops expired download links on a timer, so a quiet server does
+    /// not keep sockets or sealed passwords around.
     ///
     /// The task ends when the cache is dropped.
     pub fn spawn_sweeper(&self) -> tokio::task::JoinHandle<()> {
         let entries = Arc::downgrade(&self.entries);
+        let watch = Arc::downgrade(&self.watch);
         let idle = self.idle;
         let every = (idle / 4).max(Duration::from_millis(10));
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(every);
             loop {
                 tick.tick().await;
-                let Some(entries) = entries.upgrade() else {
+                let (Some(entries), Some(watch)) = (entries.upgrade(), watch.upgrade()) else {
                     return;
                 };
                 entries
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .retain(|_, entry| !entry.gate.expired(idle));
+                // Expired download links hold sealed passwords; a quiet server drops them too.
+                // A store fault is tried again on the next tick.
+                let _ = watch
+                    .store
+                    .sweep_expired_download_links((watch.clock)())
+                    .await;
             }
         })
     }
 
-    fn build(&self, apple_id: &AppleId, services: &Services) -> Entry<AccountServer<B>> {
+    fn build(
+        &self,
+        apple_id: &AppleId,
+        account_id: i64,
+        services: &Services,
+    ) -> Entry<AccountServer<B>> {
         let providers = self.backend.open(apple_id);
         let status = |reason: &Option<String>| {
             reason
@@ -357,9 +447,12 @@ impl<B: Backend> AccountCache<B> {
             } else {
                 IbridgeServer::read_only(account.clone(), Arc::clone(&providers.mail))
             };
+            // Failures are logged under the database id: a log reader holding a list of
+            // addresses cannot match it to one.
             let mut inner = base
                 .with_calendar(Arc::clone(&providers.calendar))
-                .with_contacts(Arc::clone(&providers.contacts));
+                .with_contacts(Arc::clone(&providers.contacts))
+                .with_log_ref(account_id.to_string());
             // A service the sign-in found off lists no tools; `account_status` says why.
             if services.mail.is_some() {
                 inner = inner.without_mail();
@@ -369,6 +462,13 @@ impl<B: Backend> AccountCache<B> {
             }
             if services.contacts.is_some() {
                 inner = inner.without_contacts();
+            }
+            if let Some(base) = &self.download_base {
+                inner = inner.with_download_links(Arc::new(LinkOffers::new(
+                    self.watch.store.clone(),
+                    Arc::clone(&self.watch.clock),
+                    base.clone(),
+                )));
             }
             Account {
                 inner,
@@ -395,7 +495,7 @@ impl<B: Backend> ServerSource for AccountCache<B> {
         entries.retain(|_, entry| !entry.gate.expired(self.idle));
         let entry = entries
             .entry((call.apple_id().clone(), call.services().clone()))
-            .or_insert_with(|| self.build(call.apple_id(), call.services()));
+            .or_insert_with(|| self.build(call.apple_id(), call.account_id(), call.services()));
         entry.gate.touch();
         Arc::clone(&entry.servers)
     }
@@ -432,6 +532,7 @@ mod tests {
     use crate::oauth::{Access, OAuthConfig};
     use crate::server::mcp_router;
     use crate::store::{Scope, Store};
+    use crate::test_app::{completion_request, send};
 
     const ACCOUNT_URL: &str = "https://ibridge.example/account";
     const METADATA: &str = "https://ibridge.example/.well-known/oauth-protected-resource/mcp";
@@ -547,6 +648,7 @@ mod tests {
             _id: &MessageId,
             _part: &str,
             _offset: usize,
+            _read: ibridge_core::AttachmentRead,
         ) -> Result<MailPart, CoreError> {
             Err(OFF)
         }
@@ -728,6 +830,14 @@ mod tests {
         app.clone().oneshot(request).await.expect("response")
     }
 
+    /// Asks for mailbox suggestions and returns the suggested values.
+    async fn mailbox_suggestions(app: &Router, bearer: &str) -> Value {
+        let reply = send(app, completion_request(bearer)).await;
+        let message: Value = serde_json::from_str(&reply.text)
+            .unwrap_or_else(|error| panic!("a JSON reply, got {}: {error}", reply.text));
+        message["result"]["completion"]["values"].clone()
+    }
+
     fn succeeded(message: &Value) -> bool {
         message.get("error").is_none() && message["result"]["isError"] != json!(true)
     }
@@ -749,6 +859,85 @@ mod tests {
             "both grants of one account share a pooled IMAP connection"
         );
         assert_eq!(rig.fake.login_count(), 1, "the second call does not log in");
+    }
+
+    #[tokio::test]
+    async fn a_completion_reads_the_mailboxes_with_the_calls_own_credential() {
+        let script = FakeScript {
+            accepts_password: Some("pw-current".to_owned()),
+            ..FakeScript::default()
+        };
+        let rig = rig(script, None, Duration::from_mins(5)).await;
+        let current = token(&rig.store, "ada@icloud.com", "pw-current", Scope::Read).await;
+
+        let values = mailbox_suggestions(&rig.app, &current).await;
+        assert!(
+            values
+                .as_array()
+                .is_some_and(|names| names.contains(&json!("INBOX"))),
+            "{values}"
+        );
+        assert_eq!(rig.fake.login_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_completion_waits_for_the_accounts_four_calls() {
+        let hold = Arc::new(Hold {
+            gate: Semaphore::new(0),
+            in_flight: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+        });
+        let rig = rig(
+            FakeScript::default(),
+            Some(Arc::clone(&hold)),
+            Duration::from_mins(5),
+        )
+        .await;
+        let read_only = token(&rig.store, "ada@icloud.com", "pw-1", Scope::Read).await;
+        let read_write = token(&rig.store, "ada@icloud.com", "pw-1", Scope::ReadWrite).await;
+        let mut calls = Vec::new();
+        for _ in 0..4 {
+            let (app, bearer) = (rig.app.clone(), read_write.clone());
+            calls.push(tokio::spawn(
+                async move { list_mailboxes(&app, &bearer).await },
+            ));
+        }
+        for _ in 0..200 {
+            if hold.in_flight.load(Ordering::SeqCst) >= 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The read-only server has its own limit, so only the account's can hold this back.
+        let app = rig.app.clone();
+        let completion = tokio::spawn(async move { mailbox_suggestions(&app, &read_only).await });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            hold.in_flight.load(Ordering::SeqCst),
+            4,
+            "the completion waits"
+        );
+        hold.gate.add_permits(5);
+        for call in calls {
+            call.await.expect("call task");
+        }
+        completion.await.expect("completion task");
+        assert_eq!(hold.peak.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn a_refused_completion_login_counts_toward_revocation() {
+        let (rig, stale, _current) = stale_rig().await;
+
+        assert_eq!(mailbox_suggestions(&rig.app, &stale).await, json!([]));
+        rig.advance(10);
+        let _second = list_mailboxes(&rig.app, &stale).await;
+        rig.advance(10);
+        let _third = list_mailboxes(&rig.app, &stale).await;
+        assert!(
+            !still_open(&rig, &stale).await,
+            "the completion was the first of the three failures"
+        );
     }
 
     #[tokio::test]
@@ -923,6 +1112,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sweeper_removes_expired_download_links_with_no_further_calls() {
+        let rig = rig(FakeScript::default(), None, Duration::from_millis(40)).await;
+        let bearer = token(
+            &rig.store,
+            "ada@icloud.com",
+            "abcd-efgh-ijkl-mnop",
+            Scope::ReadWrite,
+        )
+        .await;
+        let call = rig
+            .store
+            .open_for_call(&bearer, SystemTime::now())
+            .await
+            .expect("opens");
+        let credentials = ibridge_auth::Credentials::new(call.apple_id, call.secret);
+        let long_ago = SystemTime::now() - Duration::from_hours(1);
+        rig.store
+            .mint_download_link(call.grant_id, &credentials, "INBOX:1", "2", long_ago)
+            .await
+            .expect("an expired link");
+        let links = || async {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM download_links")
+                .fetch_one(rig.store.pool())
+                .await
+                .expect("count")
+        };
+        assert_eq!(
+            links().await,
+            1,
+            "the expired link is there before the sweep"
+        );
+
+        let sweeper = rig.cache.spawn_sweeper();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while links().await != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the sweeper removes the expired link");
+        sweeper.abort();
+    }
+
+    #[tokio::test]
     async fn sweeper_closes_idle_sessions_with_no_further_calls() {
         let rig = rig(FakeScript::default(), None, Duration::from_millis(100)).await;
         let _sweeper = rig.cache.spawn_sweeper();
@@ -1028,6 +1261,76 @@ mod tests {
             succeeded(&other),
             "revocation is per grant: another grant of the account still works: {other}"
         );
+    }
+
+    /// Collects what a JSON log subscriber writes.
+    #[derive(Clone, Default)]
+    struct LogSink(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl io::Write for LogSink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl tracing_subscriber::fmt::MakeWriter<'_> for LogSink {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// The account each failed tool call from `bearer` logs, as the log line has it.
+    async fn failure_log_of(rig: &Rig, bearer: &str) -> String {
+        let sink = LogSink::default();
+        let subscriber = crate::logging::json_subscriber(sink.clone(), tracing::Level::INFO);
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let message = list_mailboxes(&rig.app, bearer).await;
+        assert!(!succeeded(&message), "the call fails: {message}");
+        let bytes = sink
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let text = String::from_utf8(bytes).expect("utf8 logs");
+        let failed: Vec<Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|line| line["fields"]["message"] == json!("tool call failed"))
+            .collect();
+        assert_eq!(failed.len(), 1, "one failure event, got:\n{text}");
+        assert!(
+            !text.contains("ada@icloud.com") && !text.contains("grace@icloud.com"),
+            "an address reached the log:\n{text}"
+        );
+        failed[0]["fields"]["account"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the event names the account, got:\n{text}"))
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_failed_call_logs_the_account_by_its_database_id() {
+        let script = FakeScript {
+            accepts_password: Some("pw-current".to_owned()),
+            ..FakeScript::default()
+        };
+        let rig = rig(script, None, Duration::from_mins(5)).await;
+        let ada = token(&rig.store, "ada@icloud.com", "pw-stale", Scope::ReadWrite).await;
+        let grace = token(&rig.store, "grace@icloud.com", "pw-stale", Scope::ReadWrite).await;
+
+        // The first two rows of an empty database: nothing an address list can be matched to.
+        assert_eq!(failure_log_of(&rig, &ada).await, "1");
+        assert_eq!(failure_log_of(&rig, &grace).await, "2");
     }
 
     #[tokio::test]

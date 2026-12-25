@@ -4,8 +4,8 @@
 
 use ibridge_core::{
     CalendarProvider, Contact, ContactDraft, ContactList, ContactQuery, ContactUpdate,
-    ContactsProvider, CoreError, ETag, GroupChange, LabeledValue, RemindersProvider, ResourcePath,
-    encode_resource,
+    ContactsProvider, CoreError, Created, ETag, GroupChange, LabeledValue, RemindersProvider,
+    ResourcePath, encode_resource,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ErrorData};
@@ -18,7 +18,7 @@ use crate::contacts_dto::{
     ContactListOut, ContactOut, CreateContactParams, GroupOut, LabeledOut, MembershipOut,
     SearchContactsParams, SetGroupMembershipParams, UpdateContactParams,
 };
-use crate::handler::{IbridgeServer, mapped, page_limit, respond};
+use crate::handler::{IbridgeServer, created_summary, mapped, page_limit, respond};
 use crate::mail_api::MailApi;
 use crate::sanitize::strip_hidden;
 
@@ -57,7 +57,7 @@ impl ContactsProvider for NoContacts {
     async fn get(&self, _path: &ResourcePath) -> Result<Contact, CoreError> {
         off()
     }
-    async fn create(&self, _draft: &ContactDraft) -> Result<ResourcePath, CoreError> {
+    async fn create(&self, _draft: &ContactDraft) -> Result<Created, CoreError> {
         off()
     }
     async fn update(
@@ -106,7 +106,12 @@ where
     #[tool(
         title = "Search contacts",
         description = "Searches contacts by name, email address or phone number. Matching is done by this server, not by iCloud. Names, labels and notes are as stored on each card.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<ContactListOut>(),
     )]
     pub async fn contacts_search(
@@ -154,7 +159,12 @@ where
     #[tool(
         title = "Get contact",
         description = "Fetches one contact in full: labels, note, company and the groups it is in. Names, labels and notes are as stored on the card.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<ContactOut>(),
     )]
     pub async fn contacts_get(
@@ -176,7 +186,12 @@ where
     #[tool(
         title = "Create contact",
         description = "Creates a contact from a name, email addresses and phone numbers.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<WriteOut>(),
     )]
     pub async fn contacts_create(
@@ -190,13 +205,13 @@ where
             phones: params.phones,
         };
         let _permit = self.permit().await?;
-        let path = try_contacts!(self.contacts.create(&draft).await);
+        let created = try_contacts!(self.contacts.create(&draft).await);
         respond(
             &WriteOut {
-                id: encode_resource(&path),
-                etag: None,
+                id: encode_resource(&created.path),
+                etag: created.etag.as_ref().map(|etag| etag.as_str().to_owned()),
             },
-            "contact created".to_owned(),
+            created_summary("contact", &created),
         )
     }
 
@@ -209,7 +224,12 @@ where
     #[tool(
         title = "Update contact",
         description = "Changes a contact. Needs the etag from the last read; a changed contact is refused. Fields you omit, and everything else on the card, are kept.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<WriteOut>(),
     )]
     pub async fn contacts_update(
@@ -245,7 +265,12 @@ where
     #[tool(
         title = "Delete contact",
         description = "Deletes a contact. Needs the etag from the last read. iCloud ignores the etag on delete, so the card is read again and compared first; a small race window remains between that read and the delete.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<DeleteOut>(),
     )]
     pub async fn contacts_delete(
@@ -269,7 +294,12 @@ where
     #[tool(
         title = "Change contact group membership",
         description = "Adds a contact to an existing group or removes it, by rewriting the group card. Groups cannot be created or deleted.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<MembershipOut>(),
     )]
     pub async fn contacts_set_group_membership(

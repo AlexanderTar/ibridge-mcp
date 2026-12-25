@@ -4,14 +4,15 @@
 
 use chrono::Utc;
 use ibridge_core::{
-    CompletedFilter, CoreError, ETag, Reminder, ReminderDraft, ReminderList, ReminderPage,
-    RemindersProvider, ResourcePath, UPGRADED_LISTS_NOTE,
+    CompletedFilter, CoreError, Created, ETag, MAX_NAMED_SKIPS, Reminder, ReminderDraft,
+    ReminderList, ReminderPage, RemindersProvider, ResourcePath, SkipReason, Skipped,
+    UPGRADED_LISTS_NOTE,
 };
 
 use crate::CalDavProvider;
 use ibridge_dav::multistatus::Entry;
 
-use crate::collections::{Collection, Home, protocol};
+use crate::collections::{Collection, Home, is_collection_row, protocol, skipped_name};
 use crate::events::{ICS_TYPE, new_uid};
 use crate::ical;
 
@@ -44,17 +45,30 @@ impl RemindersProvider for CalDavProvider {
         let mut page = ReminderPage {
             reminders: Vec::new(),
             warnings: 0,
+            skipped: Vec::new(),
         };
         for collection in chosen {
             let entries = self.query(&home, collection, todo_query()).await?;
             for entry in entries {
+                // The list's own row comes back with the reminders and has no data.
+                if is_collection_row(&entry) {
+                    continue;
+                }
                 match reminder_of(&home, &entry) {
-                    Some(reminder) => {
+                    Ok(reminder) => {
                         if completed == CompletedFilter::All || !reminder.completed {
                             page.reminders.push(reminder);
                         }
                     }
-                    None => page.warnings += 1,
+                    Err(reason) => {
+                        page.warnings += 1;
+                        if page.skipped.len() < MAX_NAMED_SKIPS {
+                            page.skipped.push(Skipped {
+                                name: skipped_name(&entry),
+                                reason,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -73,7 +87,7 @@ impl RemindersProvider for CalDavProvider {
         &self,
         list: &ResourcePath,
         draft: &ReminderDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    ) -> Result<Created, CoreError> {
         let home = self.home().await?;
         let collections = self.collections(&home).await?;
         let collection = task_list(&collections, list)?;
@@ -82,10 +96,11 @@ impl RemindersProvider for CalDavProvider {
         let key = collection.path.as_str().trim_end_matches('/');
         let path =
             ResourcePath::try_from(format!("{key}/{uid}.ics").as_str()).map_err(|_| protocol())?;
-        self.client
+        let etag = self
+            .client
             .put_new(&home.url_of(path.as_str()), &text, ICS_TYPE)
             .await?;
-        Ok(path)
+        Ok(Created { path, etag })
     }
 
     async fn update(
@@ -141,11 +156,21 @@ fn todo_query() -> String {
         .to_owned()
 }
 
-fn reminder_of(home: &Home, entry: &Entry) -> Option<Reminder> {
-    let path = ResourcePath::try_from(home.relative(&entry.href)?.as_str()).ok()?;
-    let etag = ETag::try_from(entry.etag.as_deref()?).ok()?;
-    let fields = ical::read_todo(&ical::parse(entry.calendar_data.as_deref()?)?)?;
-    Some(reminder(path, etag, fields))
+fn reminder_of(home: &Home, entry: &Entry) -> Result<Reminder, SkipReason> {
+    let relative = home
+        .relative(&entry.href)
+        .ok_or(SkipReason::UnreadableName)?;
+    let path = ResourcePath::try_from(relative.as_str()).map_err(|_| SkipReason::UnreadableName)?;
+    let text = entry.calendar_data.as_deref().ok_or(SkipReason::NoData)?;
+    let etag = entry
+        .etag
+        .as_deref()
+        .and_then(|etag| ETag::try_from(etag).ok())
+        .ok_or(SkipReason::Unreadable)?;
+    let fields = ical::parse(text)
+        .and_then(|parsed| ical::read_todo(&parsed))
+        .ok_or(SkipReason::Unreadable)?;
+    Ok(reminder(path, etag, fields))
 }
 
 fn reminder(path: ResourcePath, etag: ETag, fields: ical::TodoFields) -> Reminder {
@@ -164,7 +189,7 @@ fn reminder(path: ResourcePath, etag: ETag, fields: ical::TodoFields) -> Reminde
 mod tests {
     use ibridge_core::{
         CalendarProvider, CompletedFilter, CoreError, ETag, ReminderDraft, RemindersProvider,
-        ResourcePath, UPGRADED_LISTS_NOTE,
+        ResourcePath, SkipReason, Skipped, UPGRADED_LISTS_NOTE,
     };
     use ibridge_testkit::dav_mock::FakeCalDav;
 
@@ -205,6 +230,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_created_reminder_can_be_completed_with_the_etag_create_returned() {
+        let (fake, provider) = with_lists().await;
+        fake.put_answers_without_etag();
+        let created = provider
+            .create(&path("tasks/"), &draft("Buy milk"))
+            .await
+            .expect("create when the PUT reply has no ETag");
+        let done = ReminderDraft {
+            completed: true,
+            ..draft("Buy milk")
+        };
+        provider
+            .update(
+                &created.path,
+                created.etag.as_ref().expect("the etag was read back"),
+                &done,
+            )
+            .await
+            .expect("the etag create returned is the stored one, so the update matches");
+        let file = created
+            .path
+            .as_str()
+            .strip_prefix("tasks/")
+            .expect("under the list");
+        let body = fake.body("tasks", file).expect("stored");
+        assert!(body.contains("STATUS:COMPLETED"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn listing_reminders_does_not_count_the_lists_own_row_as_skipped() {
+        let (fake, provider) = with_lists().await;
+        fake.report_lists_the_collection();
+        provider
+            .create(&path("tasks/"), &draft("Buy milk"))
+            .await
+            .expect("create");
+        let page = provider
+            .list(None, CompletedFilter::All)
+            .await
+            .expect("list reminders");
+        assert_eq!(page.reminders.len(), 1, "the one reminder is listed");
+        assert_eq!(
+            page.warnings, 0,
+            "a list's own row is not a reminder, so nothing was skipped"
+        );
+    }
+
+    #[tokio::test]
+    async fn listing_reminders_names_an_unreadable_one() {
+        let (fake, provider) = with_lists().await;
+        fake.put("tasks", "broken.ics", "this is not an icalendar object");
+        let page = provider
+            .list(None, CompletedFilter::All)
+            .await
+            .expect("one bad reminder does not fail the list");
+        assert_eq!(page.warnings, 1);
+        assert_eq!(
+            page.skipped,
+            [Skipped {
+                name: "broken.ics".to_owned(),
+                reason: SkipReason::Unreadable,
+            }],
+            "the warning names the file and says why"
+        );
+    }
+
+    #[tokio::test]
     async fn list_calendars_reports_events_tasks_both() {
         let (_fake, provider) = with_lists().await;
         let calendars = provider.list_calendars().await.expect("list calendars");
@@ -234,7 +326,8 @@ mod tests {
         let created = provider
             .create(&path("tasks/"), &due)
             .await
-            .expect("create in a task list");
+            .expect("create in a task list")
+            .path;
         let file = created
             .as_str()
             .strip_prefix("tasks/")

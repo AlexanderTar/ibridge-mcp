@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use ibridge_core::AppleId;
+use url::Url;
 
 use crate::billing::BillingConfig;
 use crate::identity::IdentityConfig;
@@ -19,6 +20,8 @@ pub const ALLOWED_APPLE_IDS: &str = "IBRIDGE_ALLOWED_APPLE_IDS";
 pub const SIGNUPS: &str = "IBRIDGE_SIGNUPS";
 /// The environment variable holding the contact address the privacy policy and terms show.
 pub const CONTACT: &str = "IBRIDGE_CONTACT";
+/// The environment variable holding the product home page a browser opening `/mcp` is sent to.
+pub const HOME_URL: &str = "IBRIDGE_HOME_URL";
 /// The environment variable that sets how many accounts an open service holds.
 pub const SIGNUP_CAP: &str = "IBRIDGE_SIGNUP_CAP";
 
@@ -87,6 +90,9 @@ pub enum StartError {
     /// `IBRIDGE_CONTACT` is longer than 200 characters or holds a control character.
     #[error("{CONTACT} must be one line of at most 200 characters")]
     BadContact,
+    /// `IBRIDGE_HOME_URL` is not an https origin.
+    #[error("{HOME_URL} must be an https origin such as https://ibridge.fyi")]
+    BadHomeUrl,
     /// The public URL cannot be an OAuth issuer.
     #[error(transparent)]
     PublicUrl(#[from] ConfigError),
@@ -152,6 +158,12 @@ impl HostedConfig {
             }
             oauth = oauth.contact(contact);
         }
+        if let Some(home) = env(HOME_URL)
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+        {
+            oauth = oauth.home_url(home_url(&home)?);
+        }
         let identity = IdentityConfig::from_env(&env).map_err(StartError::Identity)?;
         let billing = BillingConfig::from_env(&env).map_err(StartError::Billing)?;
         if billing.is_some() {
@@ -183,6 +195,23 @@ fn behind_proxy_env(value: Option<&str>) -> Result<bool, StartError> {
     }
 }
 
+/// The product home page: an https origin with no path, query, fragment or user info,
+/// so a redirect to it can carry nothing from the request.
+fn home_url(value: &str) -> Result<Url, StartError> {
+    let url = Url::parse(value).map_err(|_| StartError::BadHomeUrl)?;
+    let origin_only = url.scheme() == "https"
+        && matches!(url.path(), "" | "/")
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.username().is_empty()
+        && url.password().is_none();
+    if origin_only {
+        Ok(url)
+    } else {
+        Err(StartError::BadHomeUrl)
+    }
+}
+
 /// The account cap: `value` when the operator set one, else the default.
 fn signup_cap(value: Option<String>) -> Result<usize, StartError> {
     match value {
@@ -210,7 +239,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        ALLOWED_APPLE_IDS, BEHIND_PROXY, CONTACT, HostedConfig, HostedOptions, StartError,
+        ALLOWED_APPLE_IDS, BEHIND_PROXY, CONTACT, HOME_URL, HostedConfig, HostedOptions, StartError,
     };
     use crate::billing::{
         STRIPE_PRICE_MONTHLY, STRIPE_PRICE_YEARLY, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
@@ -289,6 +318,41 @@ mod tests {
             let error = resolve(Mode::Public, &[(CONTACT, bad)]).expect_err("refused");
             assert!(matches!(error, StartError::BadContact), "{bad:?}: {error}");
         }
+    }
+
+    #[test]
+    fn home_url_comes_from_the_environment() {
+        for vars in [vec![], vec![(HOME_URL, "   ")]] {
+            let config = resolve(Mode::Public, &vars).expect("resolves");
+            assert_eq!(
+                config.oauth.home_url_str(),
+                None,
+                "{vars:?}: no page is invented"
+            );
+        }
+        let config =
+            resolve(Mode::Public, &[(HOME_URL, " https://ibridge.fyi/ ")]).expect("resolves");
+        assert_eq!(
+            config.oauth.home_url_str(),
+            Some("https://ibridge.fyi"),
+            "trimmed to the origin"
+        );
+        for bad in [
+            "http://ibridge.fyi",
+            "http://127.0.0.1/",
+            "https://ibridge.fyi/mcp",
+            "https://ibridge.fyi?next=/mcp",
+            "not a url",
+        ] {
+            let error = resolve(Mode::Public, &[(HOME_URL, bad)]).expect_err("refused");
+            assert!(matches!(error, StartError::BadHomeUrl), "{bad:?}: {error}");
+        }
+        let error =
+            resolve(Mode::Public, &[(HOME_URL, "http://evil.example")]).expect_err("refused");
+        assert!(
+            !error.to_string().contains("evil.example"),
+            "the message does not echo the value"
+        );
     }
 
     #[test]

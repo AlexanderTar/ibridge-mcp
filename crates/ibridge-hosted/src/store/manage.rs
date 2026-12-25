@@ -203,6 +203,13 @@ pub(super) async fn delete_account_in(tx: &mut WriteTx, id: i64) -> Result<(), S
         .execute(&mut **tx)
         .await
         .map_err(internal)?;
+    sqlx::query(
+        "DELETE FROM download_links WHERE grant_id IN (SELECT id FROM grants WHERE account_id = ?)",
+    )
+    .bind(id)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
     sqlx::query("DELETE FROM seals WHERE grant_id IN (SELECT id FROM grants WHERE account_id = ?)")
         .bind(id)
         .execute(&mut **tx)

@@ -60,6 +60,7 @@ pub struct OAuthConfig {
     allowed: Option<HashSet<String>>,
     behind_proxy: bool,
     contact: Option<String>,
+    home_url: Option<Url>,
     identity: Option<IdentityConfig>,
     billing: Option<BillingConfig>,
 }
@@ -129,6 +130,7 @@ impl OAuthConfig {
             allowed,
             behind_proxy: false,
             contact: None,
+            home_url: None,
             identity: None,
             billing: None,
         })
@@ -153,6 +155,21 @@ impl OAuthConfig {
     pub fn contact(mut self, contact: impl Into<String>) -> Self {
         self.contact = Some(contact.into());
         self
+    }
+
+    /// Sends a browser that opens `/mcp` to `url`, the product home page, with a
+    /// redirect and no credentials. Unset, everything keeps today's challenge.
+    #[must_use]
+    pub fn home_url(mut self, url: Url) -> Self {
+        self.home_url = Some(url);
+        self
+    }
+
+    /// The product home page, without a trailing slash, when the operator set one.
+    pub(crate) fn home_url_str(&self) -> Option<&str> {
+        self.home_url
+            .as_ref()
+            .map(|url| url.as_str().trim_end_matches('/'))
     }
 
     /// Turns on Sign in with Apple through Firebase.
@@ -226,25 +243,35 @@ impl FromRequestParts<Arc<Shared>> for Peer {
         parts: &mut Parts,
         shared: &Arc<Shared>,
     ) -> Result<Self, Self::Rejection> {
-        let forwarded = shared
-            .config
-            .is_behind_proxy()
-            .then(|| {
-                parts
-                    .headers
-                    .get("x-forwarded-for")
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.rsplit(',').next())
-                    .map(|entry| entry.trim().to_owned())
-            })
-            .flatten();
         let direct = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(addr)| addr.ip().to_string());
-        let peer = forwarded.or(direct).unwrap_or_else(|| "unknown".to_owned());
-        Ok(Self(budget_key(&peer)))
+            .map(|ConnectInfo(addr)| addr.ip());
+        Ok(Self(peer_budget(
+            shared.config.is_behind_proxy().then_some(&parts.headers),
+            direct,
+        )))
     }
+}
+
+/// The rate-limit key of a request: the last `X-Forwarded-For` entry of `proxied`, the headers
+/// of a request that came through a proxy the server trusts (`None` when it has none), or else
+/// the socket's address.
+pub(crate) fn peer_budget(
+    proxied: Option<&axum::http::HeaderMap>,
+    direct: Option<IpAddr>,
+) -> String {
+    let forwarded = proxied.and_then(|headers| {
+        headers
+            .get("x-forwarded-for")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.rsplit(',').next())
+            .map(|entry| entry.trim().to_owned())
+    });
+    let peer = forwarded
+        .or_else(|| direct.map(|ip| ip.to_string()))
+        .unwrap_or_else(|| "unknown".to_owned());
+    budget_key(&peer)
 }
 
 /// The key a peer's rate-limit budget is kept under. A client usually holds a whole
@@ -390,13 +417,12 @@ pub(crate) async fn router_with(
     } else {
         crate::middleware::Gating::Off
     };
+    let mut mcp = crate::middleware::protect(mcp, store.clone(), metadata_url, gating);
+    if let Some(home) = shared.config.home_url_str() {
+        mcp = crate::middleware::send_browsers_home(mcp, home);
+    }
     let router = Router::new()
-        .merge(crate::middleware::protect(
-            mcp,
-            store.clone(),
-            metadata_url,
-            gating,
-        ))
+        .merge(mcp)
         .merge(metadata::routes(&shared))
         .merge(dcr::routes(&shared))
         .merge(authorize::routes(&shared))

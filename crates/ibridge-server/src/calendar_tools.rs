@@ -3,9 +3,9 @@
 //! Calendar and reminders tools.
 
 use ibridge_core::{
-    Calendar, CalendarProvider, CompletedFilter, ContactsProvider, CoreError, ETag, Event,
+    Calendar, CalendarProvider, CompletedFilter, ContactsProvider, CoreError, Created, ETag, Event,
     EventDraft, EventList, EventQuery, Reminder, ReminderDraft, ReminderList, ReminderPage,
-    RemindersProvider, ResourcePath, UPGRADED_LISTS_NOTE, UpdateScope, decode_resource,
+    RemindersProvider, ResourcePath, Skipped, UPGRADED_LISTS_NOTE, UpdateScope, decode_resource,
     encode_resource,
 };
 use rmcp::handler::server::wrapper::Parameters;
@@ -16,9 +16,10 @@ use rmcp::tool_router;
 use crate::calendar_dto::{
     CalendarListOut, CalendarOut, CreateEventParams, CreateReminderParams, DeleteOut, DeleteParams,
     EventListOut, EventOut, GetByIdParams, ListEventsParams, ListRemindersParams, ReminderListOut,
-    ReminderListsOut, ReminderOut, RemindersOut, UpdateEventParams, UpdateReminderParams, WriteOut,
+    ReminderListsOut, ReminderOut, RemindersOut, SkippedOut, UpdateEventParams,
+    UpdateReminderParams, WriteOut,
 };
-use crate::handler::{IbridgeServer, mapped, page_limit, respond};
+use crate::handler::{IbridgeServer, created_summary, mapped, page_limit, respond};
 use crate::mail_api::MailApi;
 use crate::sanitize::strip_hidden;
 
@@ -71,7 +72,7 @@ impl CalendarProvider for NoCalendar {
         &self,
         _calendar: &ResourcePath,
         _draft: &EventDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    ) -> Result<Created, CoreError> {
         off()
     }
     async fn update_event(
@@ -110,7 +111,7 @@ impl RemindersProvider for NoCalendar {
         &self,
         _list: &ResourcePath,
         _draft: &ReminderDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    ) -> Result<Created, CoreError> {
         off()
     }
     async fn update(
@@ -150,7 +151,12 @@ where
     #[tool(
         title = "List calendars",
         description = "Lists calendars. Each one says whether it holds events, tasks (reminders) or both. Names are as their owner set them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<CalendarListOut>(),
     )]
     pub async fn calendar_list_calendars(&self) -> Result<CallToolResult, ErrorData> {
@@ -181,7 +187,12 @@ where
     #[tool(
         title = "List events",
         description = "Lists events in a time range over one or more calendars. Repeating events are expanded into their occurrences. Titles, descriptions and attendees are as whoever made the event wrote them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<EventListOut>(),
     )]
     pub async fn calendar_list_events(
@@ -213,6 +224,7 @@ where
                 events: events.iter().map(event_out).collect(),
                 next_cursor,
                 warnings: listed.warnings,
+                skipped: listed.skipped.iter().map(skipped_out).collect(),
             },
             summary,
         )
@@ -227,7 +239,12 @@ where
     #[tool(
         title = "Get event",
         description = "Fetches one event in full, including attendees and alarms. Titles, descriptions and attendees are as whoever made the event wrote them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<EventOut>(),
     )]
     pub async fn calendar_get_event(
@@ -249,7 +266,12 @@ where
     #[tool(
         title = "Create event",
         description = "Creates an event. Times are ISO-8601 and the time zone is an IANA name. An end is always stored. With attendees, iCloud emails each guest an invitation from the account, so only add guests the user asked to invite. At most 50 guests an event and 20 writes that add guests an hour.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<WriteOut>(),
     )]
     pub async fn calendar_create_event(
@@ -270,10 +292,10 @@ where
         let created = try_cal!(self.calendar.create_event(&calendar, &draft).await);
         respond(
             &WriteOut {
-                id: encode_resource(&created),
-                etag: None,
+                id: encode_resource(&created.path),
+                etag: created.etag.as_ref().map(|etag| etag.as_str().to_owned()),
             },
-            "event created".to_owned(),
+            created_summary("event", &created),
         )
     }
 
@@ -286,7 +308,12 @@ where
     #[tool(
         title = "Update event",
         description = "Changes an event. Needs the etag from the last read; a changed event is refused. Applies to the whole series unless an occurrence is named. If the event has guests, iCloud emails them the change. Attendees replaces the guest list of the whole series: iCloud emails an invitation to each added guest and a cancellation to each removed one, so only change guests the user asked for. Only the organizer can change guests.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<WriteOut>(),
     )]
     pub async fn calendar_update_event(
@@ -349,7 +376,12 @@ where
     #[tool(
         title = "Delete event",
         description = "Deletes an event. Needs the etag from the last read; a changed event is refused. If the event has guests, iCloud emails them a cancellation.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<DeleteOut>(),
     )]
     pub async fn calendar_delete_event(
@@ -372,7 +404,12 @@ where
     #[tool(
         title = "List reminder lists",
         description = "Lists reminder lists. Only old-style lists can be reached; the result says so. Names are as their owner set them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<ReminderListsOut>(),
     )]
     pub async fn reminders_list_lists(&self) -> Result<CallToolResult, ErrorData> {
@@ -404,7 +441,12 @@ where
     #[tool(
         title = "List reminders",
         description = "Lists reminders in one list or all lists. Open reminders only, unless include_completed is set. Titles and notes are as their author wrote them.",
-        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = true),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<RemindersOut>(),
     )]
     pub async fn reminders_list(
@@ -422,12 +464,17 @@ where
         let _permit = self.permit().await?;
         let listed = try_cal!(self.calendar.list(list.as_ref(), filter).await);
         let (reminders, next_cursor) = page(listed.reminders, limit, start_at);
-        let summary = format!("{} reminders", reminders.len());
+        let summary = if listed.warnings == 0 {
+            format!("{} reminders", reminders.len())
+        } else {
+            format!("{} reminders, {} skipped", reminders.len(), listed.warnings)
+        };
         respond(
             &RemindersOut {
                 reminders: reminders.iter().map(reminder_out).collect(),
                 next_cursor,
                 warnings: listed.warnings,
+                skipped: listed.skipped.iter().map(skipped_out).collect(),
             },
             summary,
         )
@@ -442,7 +489,12 @@ where
     #[tool(
         title = "Create reminder",
         description = "Creates a reminder in a reminder list.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<WriteOut>(),
     )]
     pub async fn reminders_create(
@@ -462,10 +514,10 @@ where
         let created = try_cal!(self.calendar.create(&list, &draft).await);
         respond(
             &WriteOut {
-                id: encode_resource(&created),
-                etag: None,
+                id: encode_resource(&created.path),
+                etag: created.etag.as_ref().map(|etag| etag.as_str().to_owned()),
             },
-            "reminder created".to_owned(),
+            created_summary("reminder", &created),
         )
     }
 
@@ -478,7 +530,12 @@ where
     #[tool(
         title = "Update reminder",
         description = "Changes a reminder, including marking it completed. Needs the etag from the last read; a changed reminder is refused.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<WriteOut>(),
     )]
     pub async fn reminders_update(
@@ -524,7 +581,12 @@ where
     #[tool(
         title = "Delete reminder",
         description = "Deletes a reminder. Needs the etag from the last read; a changed reminder is refused.",
-        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<DeleteOut>(),
     )]
     pub async fn reminders_delete(
@@ -576,6 +638,13 @@ pub(crate) fn capped(text: &str) -> String {
     };
     let missing = text[end..].chars().count();
     format!("{}\n[truncated, {missing} more characters]", &text[..end])
+}
+
+fn skipped_out(skipped: &Skipped) -> SkippedOut {
+    SkippedOut {
+        name: strip_hidden(&skipped.name),
+        reason: skipped.reason.as_str().to_owned(),
+    }
 }
 
 fn event_out(event: &Event) -> EventOut {

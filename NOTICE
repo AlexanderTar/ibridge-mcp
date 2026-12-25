@@ -7,3 +7,9 @@ Exception: crates/ibridge-hosted/assets/apple-logo-white.svg and apple-logo-blac
 Apple's "Sign in with Apple" logo artwork, copied unmodified from Apple's logo-only set. They
 are Apple's, are not covered by the Apache License of this project, and may be used only under
 Apple's Human Interface Guidelines and Sign in with Apple terms. Delete them to build without.
+
+Exception: outfit.woff2 (in site/design, site/public/assets and
+crates/ibridge-hosted/assets/design) is a subset of the Outfit typeface, Copyright 2021 The
+Outfit Project Authors (https://github.com/Outfitio/Outfit-Fonts). It is licensed under the
+SIL Open Font License, Version 1.1, not the Apache License; the licence text is OFL-Outfit.txt
+next to each copy. The outlined lettering in site/design/logo is drawn from the same font.

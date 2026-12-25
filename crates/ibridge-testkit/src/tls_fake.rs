@@ -39,28 +39,7 @@ impl TlsFake {
     ///
     /// Panics when the certificate cannot be made or the port cannot be bound.
     pub async fn start(host: &str, reply: TlsReply) -> Self {
-        let ca_key = KeyPair::generate().expect("ca key");
-        let mut ca_params = CertificateParams::new(Vec::new()).expect("ca params");
-        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        let ca = ca_params.self_signed(&ca_key).expect("ca certificate");
-        let ca_der = ca.der().to_vec();
-        let leaf_key = KeyPair::generate().expect("leaf key");
-        let leaf = CertificateParams::new(vec![host.to_owned()])
-            .expect("leaf params")
-            .signed_by(&leaf_key, &Issuer::new(ca_params, ca_key))
-            .expect("leaf certificate");
-
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let config = rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("tls versions")
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![leaf.der().clone()],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
-            )
-            .expect("server config");
-        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let (acceptor, ca_der) = tls_acceptor(host);
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("local addr");
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -125,6 +104,37 @@ impl TlsFake {
     pub fn connections(&self) -> usize {
         *self.connections.lock().expect("connections lock")
     }
+}
+
+/// A TLS acceptor whose certificate is valid for `host` only, with the DER bytes of the
+/// throwaway certificate authority that signed it.
+///
+/// # Panics
+///
+/// Panics when the certificate cannot be made.
+pub(crate) fn tls_acceptor(host: &str) -> (TlsAcceptor, Vec<u8>) {
+    let ca_key = KeyPair::generate().expect("ca key");
+    let mut ca_params = CertificateParams::new(Vec::new()).expect("ca params");
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = ca_params.self_signed(&ca_key).expect("ca certificate");
+    let ca_der = ca.der().to_vec();
+    let leaf_key = KeyPair::generate().expect("leaf key");
+    let leaf = CertificateParams::new(vec![host.to_owned()])
+        .expect("leaf params")
+        .signed_by(&leaf_key, &Issuer::new(ca_params, ca_key))
+        .expect("leaf certificate");
+
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("tls versions")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.der().clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
+        )
+        .expect("server config");
+    (TlsAcceptor::from(Arc::new(config)), ca_der)
 }
 
 /// Reads the head and as much body as `Content-Length` announces.

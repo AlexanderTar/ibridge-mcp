@@ -51,3 +51,17 @@ CREATE TABLE IF NOT EXISTS stripe_events (
     id TEXT PRIMARY KEY,
     seen_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS download_links (
+    lookup BLOB NOT NULL PRIMARY KEY,
+    grant_id BLOB NOT NULL REFERENCES grants (id),
+    message_id TEXT NOT NULL,
+    part TEXT NOT NULL,
+    nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS download_links_by_grant ON download_links (grant_id);
+
+CREATE INDEX IF NOT EXISTS download_links_by_expiry ON download_links (expires_at);

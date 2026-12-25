@@ -3,9 +3,10 @@
 //! Message and attachment fetch.
 
 use async_imap::imap_proto::{AttributeValue, Response};
-use ibridge_core::{Attachment, CoreError, Message, MessageId, Unsubscribe};
+use ibridge_core::{Attachment, AttachmentRead, CoreError, Message, MessageId, Unsubscribe};
 
 use super::pool::{Connect, ImapPool, Lease, map_command};
+use super::range;
 use crate::mime;
 
 /// A message body window. `next_offset` is the scalar offset of the unread tail.
@@ -22,7 +23,8 @@ pub struct FetchedMessage {
 pub struct FetchedAttachment {
     /// The part that was fetched.
     pub attachment: Attachment,
-    /// Set when a text part has another window at this scalar offset.
+    /// Set when the part has more to read at this offset: a scalar offset for a text
+    /// part, a byte offset for a binary one.
     pub next_offset: Option<usize>,
 }
 
@@ -37,6 +39,8 @@ impl<C: Connect> ImapPool<C> {
         id: &MessageId,
         offset: usize,
     ) -> Result<FetchedMessage, CoreError> {
+        // ponytail: every page of a long text body refetches the whole message. Attachments
+        // already read by byte range; fetch the text part the same way if long bodies matter.
         let body = load_body(self, id).await?;
         let parsed = mime::read_message(&body, offset).ok_or(CoreError::NotFound)?;
         Ok(FetchedMessage {
@@ -54,7 +58,9 @@ impl<C: Connect> ImapPool<C> {
         })
     }
 
-    /// Fetches one attachment. `offset` is a Unicode scalar index into a text part.
+    /// Fetches one attachment. `offset` is a Unicode scalar index into a text part, or a
+    /// byte offset into a binary one, which comes back 16 KiB at a time, or whole for a
+    /// native image when `read` is [`AttachmentRead::Whole`].
     ///
     /// # Errors
     ///
@@ -64,9 +70,15 @@ impl<C: Connect> ImapPool<C> {
         id: &MessageId,
         part: &str,
         offset: usize,
+        read: AttachmentRead,
     ) -> Result<FetchedAttachment, CoreError> {
+        let mut lease = self.checkout().await?;
+        let ranged = range::read_page(&mut lease, id, part, offset, read).await;
+        if let Some(page) = lease.settle(ranged)? {
+            return Ok(page);
+        }
         let body = load_body(self, id).await?;
-        let (attachment, next_offset) = mime::read_attachment(&body, part, offset)?;
+        let (attachment, next_offset) = mime::read_attachment(&body, part, offset, read)?;
         Ok(FetchedAttachment {
             attachment,
             next_offset,
@@ -129,10 +141,11 @@ async fn load_body<C: Connect>(pool: &ImapPool<C>, id: &MessageId) -> Result<Vec
     lease.settle(loaded)
 }
 
-async fn fetch_body<C: Connect>(
+/// Selects the mailbox of `id`, and refuses a message of an older `UIDVALIDITY`.
+pub(super) async fn select<C: Connect>(
     lease: &mut Lease<'_, C>,
     id: &MessageId,
-) -> Result<Vec<u8>, CoreError> {
+) -> Result<(), CoreError> {
     let Some(session) = lease.session_mut() else {
         return Err(CoreError::Network);
     };
@@ -146,6 +159,14 @@ async fn fetch_body<C: Connect>(
     if server_validity != id.validity.get() {
         return Err(CoreError::NotFound);
     }
+    Ok(())
+}
+
+async fn fetch_body<C: Connect>(
+    lease: &mut Lease<'_, C>,
+    id: &MessageId,
+) -> Result<Vec<u8>, CoreError> {
+    select(lease, id).await?;
     let mut body = None;
     let reply = lease
         .run(
@@ -184,10 +205,13 @@ async fn fetch_body<C: Connect>(
 #[cfg(test)]
 mod tests {
     use ibridge_core::{
-        CoreError, MailSearch, MailboxPath, MessageId, Uid, UidValidity, UnsubscribeMethod,
+        AttachmentRead, CoreError, MailSearch, MailboxPath, MessageId, Uid, UidValidity,
+        UnsubscribeMethod,
     };
-    use ibridge_testkit::imap_fake::FakeScript;
+    use ibridge_testkit::imap_fake::{FakeImap, FakeScript};
+    use ibridge_testkit::pattern_bytes;
 
+    use super::super::pool::ImapPool;
     use super::super::support::pool;
 
     fn message_id(uid: u32) -> MessageId {
@@ -326,7 +350,7 @@ mod tests {
     async fn get_attachment_text_extracted() {
         let (_fake, pooled) = pool(FakeScript::default());
         let attachment = pooled
-            .get_attachment(&message_id(50), "1", 0)
+            .get_attachment(&message_id(50), "1", 0, AttachmentRead::Page)
             .await
             .expect("text part");
         assert_eq!(attachment.attachment.text.as_deref(), Some("note"));
@@ -365,18 +389,191 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_attachment_binary_over_64k_refused() {
+    async fn a_binary_over_64k_is_read_in_pages_that_add_up_to_the_file() {
         let (_fake, pooled) = pool(FakeScript::default());
-        let error = pooled
-            .get_attachment(&message_id(50), "2", 0)
+        let whole = pooled
+            .get_attachment_bytes(&message_id(50), "2")
             .await
-            .expect_err("a binary over 64 KiB is refused");
-        assert!(matches!(error, CoreError::InvalidInput(_)), "got {error:?}");
-        let rendered = format!("{error} {error:?}");
+            .expect("the whole file")
+            .bytes
+            .expect("bytes");
+        let mut joined = Vec::new();
+        let mut offset = 0;
+        let mut pages = 0;
+        loop {
+            let page = pooled
+                .get_attachment(&message_id(50), "2", offset, AttachmentRead::Page)
+                .await
+                .expect("a binary over 64 KiB is read in pages");
+            let bytes = page.attachment.bytes.expect("a page of bytes");
+            assert!(
+                bytes.len() <= 16_384,
+                "a page is at most 16 KiB so its base64 fits an MCP client's tool-result cap, got {}",
+                bytes.len()
+            );
+            joined.extend_from_slice(&bytes);
+            pages += 1;
+            match page.next_offset {
+                Some(next) => {
+                    assert_eq!(next, joined.len(), "next_offset counts bytes read so far");
+                    offset = next;
+                }
+                None => break,
+            }
+            assert!(pages < 10, "paging ends");
+        }
+        assert_eq!(pages, 5, "65,537 bytes take four full pages and a byte");
+        assert_eq!(joined, whole, "the pages add up to the file");
+    }
+
+    #[tokio::test]
+    async fn a_binary_page_is_read_with_a_ranged_fetch_not_the_whole_message() {
+        let (fake, pooled) = pool(FakeScript::default());
+        let page = pooled
+            .get_attachment(&message_id(50), "2", 16_384, AttachmentRead::Page)
+            .await
+            .expect("the second page of the binary");
+        assert_eq!(page.attachment.bytes.map(|bytes| bytes.len()), Some(16_384));
+        assert_eq!(page.next_offset, Some(32_768));
+        let fetches: Vec<String> = fake
+            .lines()
+            .into_iter()
+            .filter(|line| line.contains("FETCH"))
+            .collect();
         assert!(
-            !rendered.contains("blob-byte"),
-            "the error must not include the attachment bytes, got {rendered}"
+            fetches.iter().any(|line| line.contains("BODY.PEEK[2]<")),
+            "the page is a partial fetch of the part, got {fetches:?}"
         );
+        assert!(
+            fetches.iter().all(|line| !line.contains("BODY.PEEK[]")),
+            "no page downloads the whole message, got {fetches:?}"
+        );
+    }
+
+    fn attachments() -> FakeScript {
+        FakeScript {
+            attachment_messages: true,
+            ..FakeScript::default()
+        }
+    }
+
+    /// Reads every page of `part` and returns the joined bytes and the page count.
+    async fn read_all(pooled: &ImapPool<FakeImap>, uid: u32, part: &str) -> (Vec<u8>, usize, u64) {
+        let mut joined = Vec::new();
+        let mut offset = 0;
+        let mut pages = 0;
+        loop {
+            let page = pooled
+                .get_attachment(&message_id(uid), part, offset, AttachmentRead::Page)
+                .await
+                .expect("a page");
+            let size = page.attachment.info.size;
+            let bytes = page.attachment.bytes.expect("a page of bytes");
+            assert!(bytes.len() <= 16_384, "a page is at most 16 KiB");
+            joined.extend_from_slice(&bytes);
+            pages += 1;
+            match page.next_offset {
+                Some(next) => {
+                    assert_eq!(next, joined.len(), "next_offset counts bytes read so far");
+                    offset = next;
+                }
+                None => return (joined, pages, size),
+            }
+            assert!(pages < 20, "paging ends");
+        }
+    }
+
+    #[tokio::test]
+    async fn base64_pages_are_read_by_range_and_add_up_to_the_file() {
+        for (uid, len) in [(80, 3_000), (81, 100_000), (83, 9_000)] {
+            let (fake, pooled) = pool(attachments());
+            let (joined, pages, size) = read_all(&pooled, uid, "2").await;
+            assert_eq!(
+                joined,
+                pattern_bytes(len),
+                "uid {uid}: the pages are the file"
+            );
+            assert_eq!(
+                usize::try_from(size).ok(),
+                Some(len),
+                "uid {uid}: size is the decoded length"
+            );
+            assert_eq!(pages, len.div_ceil(16_384), "uid {uid}: pages of 16 KiB");
+            let fetches: Vec<String> = fake
+                .lines()
+                .into_iter()
+                .filter(|line| line.contains("FETCH"))
+                .collect();
+            assert!(
+                fetches.iter().all(|line| !line.contains("BODY.PEEK[]")),
+                "uid {uid}: no page downloads the whole message, got {fetches:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_can_start_inside_a_line_of_base64() {
+        let (_fake, pooled) = pool(attachments());
+        let expected = pattern_bytes(100_000);
+        for offset in [1, 56, 57, 58, 12_345, 99_999] {
+            let page = pooled
+                .get_attachment(&message_id(81), "2", offset, AttachmentRead::Page)
+                .await
+                .expect("a page from the middle of the file");
+            let bytes = page.attachment.bytes.expect("bytes");
+            let end = (offset + 16_384).min(expected.len());
+            assert_eq!(bytes, expected[offset..end], "offset {offset}");
+            assert_eq!(page.next_offset, (end < expected.len()).then_some(end));
+        }
+    }
+
+    #[tokio::test]
+    async fn lines_of_different_lengths_fall_back_to_the_whole_message_and_stay_exact() {
+        let (fake, pooled) = pool(attachments());
+        let (joined, _pages, size) = read_all(&pooled, 84, "2").await;
+        assert_eq!(joined, pattern_bytes(9_000), "the pages are still the file");
+        assert_eq!(size, 9_000);
+        assert!(
+            fake.lines().iter().any(|line| line.contains("BODY.PEEK[]")),
+            "ragged lines cannot be mapped, so the message is read whole"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_listing_and_the_page_name_the_part_by_its_imap_section() {
+        let (_fake, pooled) = pool(attachments());
+        let listed = pooled
+            .get_message(&message_id(86), 0)
+            .await
+            .expect("the message")
+            .message
+            .attachments;
+        let file = listed
+            .iter()
+            .find(|part| part.name == "doc.pdf")
+            .expect("the pdf is listed");
+        assert_eq!(file.part, "2", "the second child of the multipart");
+        assert_eq!(file.size, 100_000);
+        let page = pooled
+            .get_attachment(&message_id(86), &file.part, 0, AttachmentRead::Page)
+            .await
+            .expect("the part from the listing");
+        let info = page.attachment.info;
+        assert_eq!(
+            (info.name.as_str(), info.content_type.as_str(), info.size),
+            ("doc.pdf", "application/pdf", 100_000)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_binary_offset_past_the_end_reads_nothing_and_stops() {
+        let (_fake, pooled) = pool(FakeScript::default());
+        let page = pooled
+            .get_attachment(&message_id(50), "2", 1_000_000, AttachmentRead::Page)
+            .await
+            .expect("an offset past the end is not an error");
+        assert_eq!(page.attachment.bytes.as_deref(), Some(b"".as_slice()));
+        assert_eq!(page.next_offset, None);
     }
 
     #[tokio::test]
@@ -421,7 +618,7 @@ mod tests {
             ..FakeScript::default()
         });
         let first = pooled
-            .get_attachment(&message_id(8), "1", 0)
+            .get_attachment(&message_id(8), "1", 0, AttachmentRead::Page)
             .await
             .expect("long text attachment");
         assert_eq!(
@@ -436,7 +633,7 @@ mod tests {
         );
         assert_eq!(first.next_offset, Some(40_000));
         let rest = pooled
-            .get_attachment(&message_id(8), "1", 40_000)
+            .get_attachment(&message_id(8), "1", 40_000, AttachmentRead::Page)
             .await
             .expect("attachment tail");
         assert_eq!(
@@ -451,7 +648,7 @@ mod tests {
     async fn get_attachment_rejects_a_non_attachment() {
         let (_fake, pooled) = pool(FakeScript::default());
         let error = pooled
-            .get_attachment(&message_id(50), "0", 0)
+            .get_attachment(&message_id(50), "0", 0, AttachmentRead::Page)
             .await
             .expect_err("the whole message is not an attachment");
         assert!(

@@ -32,7 +32,8 @@ async fn radicale_discover_put_get_delete() {
     let etag = client
         .put_new(&event, EVENT, "text/calendar")
         .await
-        .expect("put event");
+        .expect("put event")
+        .expect("the server returned an etag");
 
     let fetched = client
         .request(method("GET", &event))

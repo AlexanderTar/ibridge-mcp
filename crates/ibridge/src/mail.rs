@@ -45,6 +45,7 @@ impl MailApi for NoMail {
         _id: &MessageId,
         _part: &str,
         _offset: usize,
+        _read: ibridge_core::AttachmentRead,
     ) -> Result<MailPart, CoreError> {
         Err(OFF)
     }
@@ -138,8 +139,9 @@ impl<C: ibridge_mail::Connect + 'static> MailApi for SessionMail<C> {
         id: &MessageId,
         part: &str,
         offset: usize,
+        read: ibridge_core::AttachmentRead,
     ) -> Result<MailPart, CoreError> {
-        let fetched = self.0.imap().get_attachment(id, part, offset).await?;
+        let fetched = self.0.imap().get_attachment(id, part, offset, read).await?;
         Ok(MailPart {
             attachment: fetched.attachment,
             next_offset: fetched.next_offset,

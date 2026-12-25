@@ -11,10 +11,12 @@ use std::sync::Arc;
 
 use axum::Router;
 use ibridge_server::http::{base_config, mcp_service};
+use ibridge_server::{log_failure, log_failure_kind};
 use rmcp::RoleServer;
 use rmcp::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData, Icon,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CompleteRequestParams, CompleteResult,
+    ContentBlock, ErrorData, GetPromptRequestParams, GetPromptResponse, Icon, ListPromptsResult,
     ListToolsResult, PaginatedRequestParams, ServerConfig,
 };
 use rmcp::service::RequestContext;
@@ -163,16 +165,59 @@ impl<P: ServerSource> ServerHandler for HostedHandler<P> {
         servers.for_scope(scope).list_tools(request, context).await
     }
 
+    // Like the tool list, prompts need no plan: they are static text.
+    async fn list_prompts(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        let (servers, scope) = self.server_for(&context)?;
+        servers
+            .for_scope(scope)
+            .list_prompts(request, context)
+            .await
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        let (servers, scope) = self.server_for(&context)?;
+        servers.for_scope(scope).get_prompt(request, context).await
+    }
+
+    // Suggestions read the account, so like a tool call they need a plan. Without one there
+    // is nothing to suggest.
+    async fn complete(
+        &self,
+        request: CompleteRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CompleteResult, ErrorData> {
+        if call_auth(&context)?.access() == Access::Denied {
+            return Ok(CompleteResult::default());
+        }
+        let (servers, scope) = self.server_for(&context)?;
+        servers.for_scope(scope).complete(request, context).await
+    }
+
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        // The tool's own server logs what fails inside it. This logs what stops a call first.
+        let tool = request.name.to_string();
+        let refused = |error: ErrorData| {
+            log_failure(&tool, &error);
+            error
+        };
         // `initialize`, discovery and `tools/list` need no plan; a call to a tool does.
-        if call_auth(&context)?.access() == Access::Denied {
+        if call_auth(&context).map_err(refused)?.access() == Access::Denied {
+            log_failure_kind(&tool, "no_plan");
             return Ok(self.no_plan());
         }
-        let (servers, scope) = self.server_for(&context)?;
+        let (servers, scope) = self.server_for(&context).map_err(refused)?;
         servers.for_scope(scope).call_tool(request, context).await
     }
 }

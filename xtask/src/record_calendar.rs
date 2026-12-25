@@ -167,7 +167,7 @@ async fn record(
         .await
         .map_err(core)?;
     created.push(Created {
-        path: event.clone(),
+        path: event.path.clone(),
         kind: "event",
     });
     let todo = provider
@@ -184,7 +184,7 @@ async fn record(
         .await
         .map_err(core)?;
     created.push(Created {
-        path: todo.clone(),
+        path: todo.path.clone(),
         kind: "reminder",
     });
 
@@ -213,7 +213,7 @@ async fn record(
         send(
             raw,
             "GET",
-            &format!("{}/{event}", home.url.trim_end_matches('/')),
+            &format!("{}/{}", home.url.trim_end_matches('/'), event.path),
             None,
             "",
         )
@@ -224,7 +224,7 @@ async fn record(
         send(
             raw,
             "GET",
-            &format!("{}/{todo}", home.url.trim_end_matches('/')),
+            &format!("{}/{}", home.url.trim_end_matches('/'), todo.path),
             None,
             "",
         )

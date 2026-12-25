@@ -92,7 +92,7 @@ form:not(:has(input[name=confirm]:checked)) .btn--danger { background: var(--col
   display: flex; align-items: center; justify-content: center; gap: 0;
   width: 100%; min-width: 140px; height: 44px; margin-top: var(--space-5); padding: 0 8%;
   border-radius: var(--radius-pill); background: var(--apple-bg); color: var(--apple-fg);
-  font-family: var(--font-sans); font-size: 19px; font-weight: var(--weight-medium); line-height: 1;
+  font-family: system-ui, sans-serif; font-size: 19px; font-weight: var(--weight-medium); line-height: 1;
   text-decoration: none; white-space: nowrap; cursor: pointer;
   transition: opacity var(--duration-fast) var(--ease-out);
 }

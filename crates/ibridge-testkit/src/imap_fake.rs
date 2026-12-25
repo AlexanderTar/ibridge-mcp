@@ -11,6 +11,7 @@ use imap_codec::decode::{CommandDecodeError, Decoder};
 use imap_codec::encode::Encoder;
 use imap_codec::imap_types::command::{Command, CommandBody};
 use imap_codec::imap_types::core::{Atom, LiteralMode, QuotedChar, Tag};
+use imap_codec::imap_types::fetch::{MacroOrMessageDataItemNames, MessageDataItemName};
 use imap_codec::imap_types::flag::{Flag, FlagNameAttribute, StoreType};
 use imap_codec::imap_types::mailbox::Mailbox;
 use imap_codec::imap_types::response::{
@@ -20,6 +21,8 @@ use imap_codec::imap_types::sequence::{SeqOrUid, Sequence};
 use imap_codec::imap_types::status::StatusDataItem;
 use imap_codec::{CommandCodec, GreetingCodec, ResponseCodec};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+
+use crate::imap_parts::{Built, Leaf, PartRequest, Wrap, fetch_line, mixed, pattern_bytes};
 
 /// Which iCloud quirks a [`FakeImap`] injects.
 #[derive(Clone, Debug, Default)]
@@ -44,14 +47,27 @@ pub struct FakeScript {
     pub fail_status: bool,
     /// The first `FETCH` response is not valid IMAP.
     pub corrupt_fetch: bool,
+    /// An inbox `FETCH` answers its first message, then a line that is not valid IMAP, so the
+    /// parser stops there and every later message is lost.
+    pub corrupt_fetch_after_first: bool,
     /// The first inbox `FETCH` on any connection is not valid IMAP. Later ones, and every
     /// connection opened afterwards, answer normally.
     pub corrupt_fetch_once: bool,
     /// The first `LIST` on any connection starts with a line that is not valid IMAP. Later
     /// ones, and every connection opened afterwards, answer normally.
     pub corrupt_list_once: bool,
+    /// The first `STATUS` on any connection starts with a line that is not valid IMAP and
+    /// holds this text. Later ones, and every connection opened afterwards, answer normally.
+    pub corrupt_status_once: Option<String>,
+    /// The first `STORE` or `MOVE` on any connection starts with a line that is not valid
+    /// IMAP. Later ones, and every connection opened afterwards, answer normally.
+    pub corrupt_write_once: bool,
     /// Search results include a hit whose `FETCH` has no `INTERNALDATE`.
     pub missing_date: bool,
+    /// Inbox UID 2 has a `Message-ID` with double quotes inside it. iCloud writes such an
+    /// `ENVELOPE` without escaping them, so the line is not valid IMAP and the parser stops
+    /// at it. Only `ENVELOPE` carries it: a fetch of the headers or the body reads fine.
+    pub quoted_message_id: bool,
     /// The lower inbox UID on 3 Nov has a later clock time.
     pub later_clock: bool,
     /// Inbox UID 8 is a text attachment longer than 40,000 characters.
@@ -78,7 +94,28 @@ pub struct FakeScript {
     /// `https` link and a mailto, no `List-Unsubscribe-Post`. UID 77 has an `https` link and `List-Unsubscribe-Post`,
     /// no mailto. UID 78 has a mailto with a subject and a body, nothing else. They are not search hits.
     pub unsubscribe_messages: bool,
+    /// Inbox UIDs 80 to 86 carry one attachment each, as part 2 of a `multipart/mixed` message,
+    /// base64 encoded: a 3,000 byte PNG (80), a 100,000 byte zip (81), a 100,000 byte PDF (86), a 9,000 byte PDF with
+    /// 64 character lines (83), a 9,000 byte PDF with lines of different lengths (84) and a
+    /// 9,000 byte PNG with lines of different lengths (85).
+    /// UID 82 is a PNG of `oversize_image` bytes when that is set. The decoded bytes are
+    /// [`pattern_bytes`](crate::pattern_bytes) of that length.
+    pub attachment_messages: bool,
+    /// Size of the decoded PNG in UID 82. It needs `attachment_messages`.
+    pub oversize_image: Option<usize>,
+    /// Commands, by name (`SELECT`, `SEARCH`, `FETCH`, `STORE`, `MOVE`, `COPY`), that answer a
+    /// clean tagged `NO` whose text is [`REFUSAL_TEXT`], the way iCloud refuses a request.
+    pub refuse: Vec<&'static str>,
+    /// The server closes the connection when this command (`SEARCH`, `FETCH`, ...) arrives,
+    /// without answering it.
+    pub drop_on: Option<&'static str>,
+    /// The server reads this command (`APPEND`, `SEARCH`, ...) and then never answers it, and
+    /// keeps the connection open. The command is recorded in [`FakeImap::commands`] first.
+    pub stall_on: Option<&'static str>,
 }
+
+/// The text of a refusal from [`FakeScript::refuse`]. A client must never pass it on.
+pub const REFUSAL_TEXT: &str = "refusal text that stays on the server";
 
 #[derive(Debug)]
 struct Observed {
@@ -97,6 +134,8 @@ struct Observed {
     fetch_corrupted: bool,
     /// The once-only corrupt `LIST` has been sent.
     list_corrupted: bool,
+    /// The once-only corrupt replies that have been sent: `"status"` or `"write"`.
+    corrupted_once: BTreeSet<&'static str>,
 }
 
 /// One message a client appended.
@@ -140,6 +179,7 @@ impl FakeImap {
                 flags_on_four: BTreeSet::new(),
                 fetch_corrupted: false,
                 list_corrupted: false,
+                corrupted_once: BTreeSet::new(),
             })),
         }
     }
@@ -247,6 +287,9 @@ async fn serve(
                 if consumed == 0 {
                     break;
                 }
+                if script.drop_on == Some(command.name()) {
+                    break;
+                }
                 let raw = String::from_utf8_lossy(&buf[..consumed]).into_owned();
                 let reply = command_reply(
                     &command,
@@ -256,6 +299,9 @@ async fn serve(
                     &mut next_uid,
                     &observed,
                 );
+                if script.stall_on == Some(command.name()) {
+                    std::future::pending::<()>().await;
+                }
                 buf.drain(..consumed);
                 Some(reply)
             }
@@ -320,6 +366,8 @@ fn command_reply(
     let fail_append = script.fail_append && matches!(command.body, CommandBody::Append { .. });
     let corrupt_now;
     let corrupt_list_now;
+    let corrupt_status_now;
+    let corrupt_write_now;
     {
         let mut observed = observed.lock().expect("observed lock");
         corrupt_now = script.corrupt_fetch_once
@@ -331,6 +379,24 @@ fn command_reply(
             && !observed.list_corrupted
             && matches!(command.body, CommandBody::List { .. });
         observed.list_corrupted |= corrupt_list_now;
+        corrupt_status_now = if script.corrupt_status_once.is_some()
+            && !observed.corrupted_once.contains("status")
+            && matches!(command.body, CommandBody::Status { .. })
+        {
+            observed.corrupted_once.insert("status");
+            script.corrupt_status_once.clone()
+        } else {
+            None
+        };
+        corrupt_write_now = script.corrupt_write_once
+            && !observed.corrupted_once.contains("write")
+            && matches!(
+                command.body,
+                CommandBody::Store { .. } | CommandBody::Move { .. }
+            );
+        if corrupt_write_now {
+            observed.corrupted_once.insert("write");
+        }
         observed.commands.push(command.name());
         observed.lines.push(recorded_line(command, raw));
         if matches!(command.body, CommandBody::Login { .. }) {
@@ -355,6 +421,8 @@ fn command_reply(
     };
     if fail_append {
         tagged(Status::no(Some(command.tag.clone()), None, "append failed").expect("no text"))
+    } else if script.refuse.contains(&command.name()) {
+        tagged(Status::no(Some(command.tag.clone()), None, REFUSAL_TEXT).expect("no text"))
     } else {
         let mut reply = appended_uid.map_or_else(
             || encode_reply(command, script, selected),
@@ -362,6 +430,12 @@ fn command_reply(
         );
         if corrupt_list_now {
             reply.splice(0..0, b"* LIST !!!\r\n".iter().copied());
+        }
+        if let Some(text) = corrupt_status_now {
+            reply.splice(0..0, format!("* STATUS !!! {text}\r\n").into_bytes());
+        }
+        if corrupt_write_now {
+            reply.splice(0..0, b"* 4 FETCH !!!\r\n".iter().copied());
         }
         reply
     }
@@ -519,12 +593,31 @@ fn encode_reply(command: &Command<'_>, script: &FakeScript, selected: &str) -> V
             tagged(Status::no(Some(tag.clone()), None, "no status").expect("status text"))
         }
         CommandBody::Status { mailbox, .. } => status_reply(tag, mailbox),
+        CommandBody::Select { mailbox } if !mailbox_exists(&mailbox_name(mailbox), script) => {
+            tagged(Status::no(Some(tag.clone()), None, "no such mailbox").expect("no text"))
+        }
+        CommandBody::Move { mailbox, .. } | CommandBody::Copy { mailbox, .. }
+            if !mailbox_exists(&mailbox_name(mailbox), script) =>
+        {
+            tagged(Status::no(Some(tag.clone()), None, "no such mailbox").expect("no text"))
+        }
         CommandBody::Select { .. } => select_reply(tag, selected, script),
         CommandBody::Search { .. } if script.throttle_search => throttled(tag),
         CommandBody::Search { .. } if selected == "INBOX" => search_reply(tag, &inbox_uids(script)),
         CommandBody::Search { .. } => search_reply(tag, &[]),
         CommandBody::Fetch { .. } if script.throttle_fetch => throttled(tag),
-        CommandBody::Fetch { .. } if selected == "INBOX" => fetch_inbox(tag, script),
+        CommandBody::Fetch {
+            sequence_set,
+            macro_or_item_names,
+            uid: true,
+            ..
+        } if selected == "INBOX" && PartRequest::of(macro_or_item_names).is_some() => {
+            part_reply(tag, script, single_uid(sequence_set), macro_or_item_names)
+        }
+        CommandBody::Fetch {
+            macro_or_item_names,
+            ..
+        } if selected == "INBOX" => fetch_inbox(tag, script, Wanted::of(macro_or_item_names)),
         CommandBody::Move { uid: true, .. } if script.reject_uid_move => {
             tagged(Status::no(Some(tag.clone()), None, "no move").expect("no text"))
         }
@@ -555,6 +648,13 @@ const MAILBOXES: &[(&str, Option<&str>, u32, u32)] = &[
     ("Archive", Some("Archive"), 0, 0),
     ("Notes", None, 0, 0),
 ];
+
+/// Whether the server has a mailbox with exactly this name. iCloud's names are case
+/// sensitive, and a `SELECT`, `MOVE` or `COPY` of any other name answers a clean `NO`.
+fn mailbox_exists(name: &str, script: &FakeScript) -> bool {
+    MAILBOXES.iter().any(|(known, _, _, _)| *known == name)
+        || (script.archive_name_shadow && name == "Archived Messages")
+}
 
 fn list_reply(tag: &Tag<'_>, script: &FakeScript) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -624,6 +724,13 @@ fn select_reply(tag: &Tag<'_>, selected: &str, script: &FakeScript) -> Vec<u8> {
 
 fn inbox_uids(script: &FakeScript) -> Vec<u32> {
     let mut uids = vec![4, 2, 50, 7];
+    if script.attachment_messages {
+        uids.extend(
+            ATTACHMENT_UIDS
+                .into_iter()
+                .filter(|uid| *uid != 82 || script.oversize_image.is_some()),
+        );
+    }
     if script.missing_date {
         uids.push(9);
     }
@@ -634,6 +741,23 @@ fn inbox_uids(script: &FakeScript) -> Vec<u32> {
         }
     }
     uids
+}
+
+/// A fetch of the structure or of numbered sections, which answers only the message asked for.
+fn part_reply(
+    tag: &Tag<'_>,
+    script: &FakeScript,
+    uid: Option<u32>,
+    items: &MacroOrMessageDataItemNames<'_>,
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if let (Some(uid), Some(request)) = (uid, PartRequest::of(items))
+        && let Some(built) = attachment_message(uid, script)
+    {
+        bytes.extend(fetch_line(1, uid, &built, &request));
+    }
+    bytes.extend(tagged_ok(tag));
+    bytes
 }
 
 fn throttled(tag: &Tag<'_>) -> Vec<u8> {
@@ -658,7 +782,33 @@ fn search_reply(tag: &Tag<'_>, uids: &[u32]) -> Vec<u8> {
     bytes
 }
 
-fn fetch_inbox(tag: &Tag<'_>, script: &FakeScript) -> Vec<u8> {
+/// The parts of a message a `FETCH` asks for. The fake leaves out the rest, as a server does.
+#[derive(Clone, Copy)]
+struct Wanted {
+    envelope: bool,
+    body: bool,
+}
+
+impl Wanted {
+    fn of(items: &MacroOrMessageDataItemNames<'_>) -> Self {
+        let MacroOrMessageDataItemNames::MessageDataItemNames(names) = items else {
+            return Self {
+                envelope: true,
+                body: true,
+            };
+        };
+        Self {
+            envelope: names
+                .iter()
+                .any(|name| matches!(name, MessageDataItemName::Envelope)),
+            body: names
+                .iter()
+                .any(|name| matches!(name, MessageDataItemName::BodyExt { .. })),
+        }
+    }
+}
+
+fn fetch_inbox(tag: &Tag<'_>, script: &FakeScript, wanted: Wanted) -> Vec<u8> {
     let mut bytes = Vec::new();
     if script.corrupt_fetch {
         bytes.extend(b"* 1 FETCH !!!\r\n");
@@ -670,8 +820,13 @@ fn fetch_inbox(tag: &Tag<'_>, script: &FakeScript) -> Vec<u8> {
     } else {
         "00:00:00"
     };
+    let older_message_id = if script.quoted_message_id {
+        r#""<1.2.3.ab."user"@host>""#
+    } else {
+        "NIL"
+    };
     let older_head = format!(
-        r#"INTERNALDATE "03-Nov-2026 {older_clock} +0000" FLAGS (\Seen) ENVELOPE (NIL "older-same-day" (("Ada" NIL "ada" "icloud.com")) NIL NIL NIL NIL NIL NIL NIL)"#
+        r#"INTERNALDATE "03-Nov-2026 {older_clock} +0000" FLAGS (\Seen) ENVELOPE (NIL "older-same-day" (("Ada" NIL "ada" "icloud.com")) NIL NIL NIL NIL NIL NIL {older_message_id})"#
     );
     let mut messages = vec![
         (
@@ -680,20 +835,24 @@ fn fetch_inbox(tag: &Tag<'_>, script: &FakeScript) -> Vec<u8> {
                 .to_owned(),
             headed(
                 "text/html; charset=utf-8",
-                "Message-ID: <parent@example.com>\r\nReferences: <root@example.com>\r\n",
+                "Message-ID: <parent@example.com>\r\nReferences: <root@example.com>\r\nFrom: Ada <ada@icloud.com>\r\nSubject: newer\r\n",
                 b"<p>Hello <b>there</b></p>",
             ),
         ),
         (
             2,
             older_head,
-            single_part("text/plain; charset=utf-8", &long),
+            headed(
+                "text/plain; charset=utf-8",
+                "From: Ada <ada@icloud.com>\r\nSubject: older-same-day\r\n",
+                &long,
+            ),
         ),
         (
             50,
             r#"INTERNALDATE "01-Nov-2026 00:00:00 +0000" FLAGS (\Seen \Flagged) ENVELOPE (NIL "oldest" (("Ada" NIL "ada" "icloud.com")) NIL NIL NIL NIL NIL NIL NIL)"#
                 .to_owned(),
-            note_and_blob(),
+            attachment_message(50, script).map_or_else(Vec::new, |built| built.raw),
         ),
         (
             7,
@@ -730,9 +889,22 @@ fn fetch_inbox(tag: &Tag<'_>, script: &FakeScript) -> Vec<u8> {
     if script.unsubscribe_messages {
         messages.extend(unsubscribe_messages());
     }
+    for uid in ATTACHMENT_UIDS {
+        if let Some(built) = attachment_message(uid, script) {
+            messages.push((
+                uid,
+                r#"INTERNALDATE "06-Nov-2026 00:00:00 +0000" FLAGS () ENVELOPE (NIL "attachment" (("Ada" NIL "ada" "icloud.com")) NIL NIL NIL NIL NIL NIL NIL)"#
+                    .to_owned(),
+                built.raw,
+            ));
+        }
+    }
     for (seq, (uid, head, body)) in messages.into_iter().enumerate() {
         let seq = u32::try_from(seq.saturating_add(1)).unwrap_or(1);
-        push_fetch(&mut bytes, seq, uid, &head, &body);
+        push_fetch(&mut bytes, seq, uid, &head, &body, wanted);
+        if script.corrupt_fetch_after_first && seq == 1 {
+            bytes.extend(b"* 2 FETCH !!!\r\n");
+        }
     }
     bytes.extend(tagged_ok(tag));
     bytes
@@ -814,13 +986,18 @@ fn long_note() -> Vec<u8> {
     bytes
 }
 
-fn push_fetch(out: &mut Vec<u8>, seq: u32, uid: u32, head: &str, body: &[u8]) {
-    let prefix = format!(
-        "* {seq} FETCH (UID {uid} {head} BODY[] {{{}}}\r\n",
-        body.len()
-    );
-    out.extend(prefix.as_bytes());
-    out.extend_from_slice(body);
+fn push_fetch(out: &mut Vec<u8>, seq: u32, uid: u32, head: &str, body: &[u8], wanted: Wanted) {
+    // Every head ends with its ENVELOPE.
+    let head = if wanted.envelope {
+        head
+    } else {
+        head.split(" ENVELOPE ").next().unwrap_or(head)
+    };
+    out.extend(format!("* {seq} FETCH (UID {uid} {head}").as_bytes());
+    if wanted.body {
+        out.extend(format!(" BODY[] {{{}}}\r\n", body.len()).as_bytes());
+        out.extend_from_slice(body);
+    }
     out.extend_from_slice(b")\r\n");
 }
 
@@ -834,23 +1011,65 @@ fn headed(content_type: &str, headers: &str, body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn note_and_blob() -> Vec<u8> {
-    let mut bytes = b"MIME-Version: 1.0\r\n\
-        Content-Type: multipart/mixed; boundary=\"b\"\r\n\
-        \r\n\
-        --b\r\n\
-        Content-Type: text/plain; charset=utf-8\r\n\
-        Content-Disposition: attachment; filename=\"note.txt\"\r\n\
-        \r\n\
-        note\r\n\
-        --b\r\n\
-        Content-Type: application/octet-stream\r\n\
-        Content-Disposition: attachment; filename=\"blob.bin\"\r\n\
-        \r\n"
-        .to_vec();
-    bytes.extend(std::iter::repeat_n(1_u8, 65_537));
-    bytes.extend(b"\r\n--b--");
-    bytes
+const ATTACHMENT_UIDS: [u32; 7] = [80, 81, 82, 83, 84, 85, 86];
+
+/// The message with attachments at `uid`. UID 50 is always there.
+fn attachment_message(uid: u32, script: &FakeScript) -> Option<Built> {
+    let headers = "From: Ada <ada@icloud.com>\r\nSubject: attachment\r\n";
+    let text = || Leaf::text_attachment("note.txt", "see the attachment");
+    let wrapped = |content_type, subtype, name, len, wrap| {
+        mixed(
+            headers,
+            &[
+                text(),
+                Leaf::base64(content_type, subtype, name, &pattern_bytes(len), wrap),
+            ],
+        )
+    };
+    match uid {
+        50 => Some(mixed(
+            "From: Ada <ada@icloud.com>\r\nSubject: oldest\r\n",
+            &[
+                Leaf::text_attachment("note.txt", "note"),
+                Leaf::raw("octet-stream", "blob.bin", vec![1_u8; 65_537]),
+            ],
+        )),
+        _ if !script.attachment_messages => None,
+        80 => Some(wrapped("image", "png", "pic.png", 3_000, Wrap::Lines(76))),
+        81 => Some(wrapped(
+            "application",
+            "zip",
+            "data.zip",
+            100_000,
+            Wrap::Lines(76),
+        )),
+        86 => Some(wrapped(
+            "application",
+            "pdf",
+            "doc.pdf",
+            100_000,
+            Wrap::Lines(76),
+        )),
+        82 => script
+            .oversize_image
+            .map(|len| wrapped("image", "png", "big.png", len, Wrap::Lines(76))),
+        83 => Some(wrapped(
+            "application",
+            "pdf",
+            "narrow.pdf",
+            9_000,
+            Wrap::Lines(64),
+        )),
+        84 => Some(wrapped(
+            "application",
+            "pdf",
+            "ragged.pdf",
+            9_000,
+            Wrap::Ragged,
+        )),
+        85 => Some(wrapped("image", "png", "ragged.png", 9_000, Wrap::Ragged)),
+        _ => None,
+    }
 }
 
 fn tagged_ok(tag: &Tag<'_>) -> Vec<u8> {

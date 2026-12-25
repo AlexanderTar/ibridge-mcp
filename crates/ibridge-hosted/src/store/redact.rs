@@ -50,7 +50,7 @@ impl Visit for RedactingFields<'_> {
     }
 }
 
-const TOKEN_PREFIXES: [&[u8]; 4] = [b"ibc_", b"iba_", b"ibf_", b"ibr_"];
+const TOKEN_PREFIXES: [&[u8]; 5] = [b"ibc_", b"iba_", b"ibf_", b"ibr_", b"ibd_"];
 const PARAMS: [&str; 6] = [
     "access_token",
     "refresh_token",

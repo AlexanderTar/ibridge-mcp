@@ -53,3 +53,8 @@ allow = [
 ]
 confidence-threshold = 0.8
 
+# ibridge-hosted ships the Outfit typeface (assets/design/outfit.woff2) under the SIL Open Font License.
+# Allowed for that crate only, not for dependencies.
+exceptions = [
+    { allow = ["OFL-1.1"], crate = "ibridge-hosted" },
+]

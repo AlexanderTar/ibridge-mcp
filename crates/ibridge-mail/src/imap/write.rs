@@ -7,6 +7,7 @@ use async_imap::imap_proto::{RequestId, Response, ResponseCode};
 use ibridge_core::{CoreError, FlagChange, MailboxPath, MailboxRole, MessageId, Uid, UidValidity};
 use tokio::io::AsyncWriteExt;
 
+use super::mailbox::{resolve_listed, with_role};
 use super::pool::{Connect, ImapPool, done_status, map_command};
 
 impl<C: Connect> ImapPool<C> {
@@ -36,7 +37,8 @@ impl<C: Connect> ImapPool<C> {
     /// # Errors
     ///
     /// Returns [`CoreError::NotFound`] when the mailbox generation does not match,
-    /// and [`CoreError::Protocol`] when the copy or the expunge fails.
+    /// [`CoreError::MailboxNotFound`] when no mailbox fits the destination, and
+    /// [`CoreError::Refused`] when the copy or the expunge is refused.
     pub(crate) async fn move_uid(
         &self,
         id: &MessageId,
@@ -82,15 +84,9 @@ async fn path_for_role<C: Connect>(
     role: MailboxRole,
 ) -> Result<MailboxPath, CoreError> {
     let mailboxes = pool.listed().await?;
-    // A SPECIAL-USE mailbox wins over a user folder that only shares the name.
-    let index = mailboxes
-        .iter()
-        .position(|mailbox| mailbox.role == role && mailbox.special_use)
-        .or_else(|| mailboxes.iter().position(|mailbox| mailbox.role == role));
-    let Some(index) = index else {
-        return Err(CoreError::NotFound);
-    };
-    Ok(mailboxes[index].path.clone())
+    with_role(&mailboxes, role)
+        .map(|mailbox| mailbox.path.clone())
+        .ok_or(CoreError::NotFound)
 }
 
 async fn append_on<C: Connect>(
@@ -213,13 +209,34 @@ async fn move_on<C: Connect>(
         return Err(CoreError::Network);
     };
     select_mailbox(session, id).await?;
-    let dest = quote_mailbox(destination.as_str())?;
     let uid = id.uid.get();
+    match transfer(lease, uid, destination).await {
+        Err(refused @ CoreError::Refused) => {
+            // Neither `UID MOVE` nor `UID COPY` took the destination. When the account has
+            // no mailbox of exactly that name, the caller meant another one.
+            let resolved = resolve_listed(lease, destination.as_str()).await?;
+            if resolved == *destination {
+                return Err(refused);
+            }
+            transfer(lease, uid, &resolved).await
+        }
+        other => other,
+    }
+}
+
+/// `UID MOVE`, or when that is refused `UID COPY`, `UID STORE` of `\Deleted` and `UID EXPUNGE`.
+/// A refusal of both the move and the copy leaves the message where it was.
+async fn transfer<C: Connect>(
+    lease: &mut super::pool::Lease<'_, C>,
+    uid: u32,
+    destination: &MailboxPath,
+) -> Result<(), CoreError> {
+    let dest = quote_mailbox(destination.as_str())?;
     let moved = lease.run(&format!("UID MOVE {uid} {dest}"), |_| {}).await;
     if moved.is_ok() {
         return Ok(());
     }
-    if !matches!(moved, Err(CoreError::Protocol(_))) {
+    if !matches!(moved, Err(CoreError::Refused)) {
         return moved.map(|_| ());
     }
     lease.run(&format!("UID COPY {uid} {dest}"), |_| {}).await?;

@@ -34,6 +34,11 @@ jobs:
       - name: Test
         run: cargo nextest run --workspace
 
+      - name: Hosted CLI tests
+        # The hosted feature is off by default, so the plain run skips the `ibridge`
+        # binary's hosted admin tests (for example `admin smtp-check`).
+        run: cargo nextest run -p ibridge --features hosted
+
       - name: Integration tests
         # --no-tests=pass: the Docker group is empty until a later package adds
         # a test the integration profile selects. A failing test still fails this step.

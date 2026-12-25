@@ -2,12 +2,15 @@
 
 //! SQLite credential store. Tokens are the keys; the database holds ciphertext.
 
+mod download;
 mod manage;
 mod redact;
 mod seal;
 mod services;
 mod users;
 
+#[cfg(test)]
+pub(crate) use download::DOWNLOAD_LINK_TTL;
 pub(crate) use manage::{GrantKind, GrantSummary};
 pub use redact::{RedactingFields, redact};
 pub use services::Services;
@@ -151,6 +154,8 @@ pub struct CallSecret {
     pub grant_id: GrantId,
     /// Account the password belongs to.
     pub apple_id: AppleId,
+    /// The account's row id in this database. Safe to log: it says nothing about the address.
+    pub account_id: i64,
     /// App-specific password. Zeroized on drop.
     pub secret: SecretString,
     /// Scope stored for this grant.
@@ -521,7 +526,7 @@ impl Store {
     }
 }
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// Version 2 added `accounts.suspended`.
 const UPGRADE_1_TO_2: &str =
@@ -554,6 +559,24 @@ CREATE TABLE IF NOT EXISTS stripe_events (
 );
 ";
 
+/// Version 5 added `download_links`: one-time download links, each holding its own sealed copy
+/// of the password. It must match `schema.sql`.
+const UPGRADE_4_TO_5: &str = "
+CREATE TABLE IF NOT EXISTS download_links (
+    lookup BLOB NOT NULL PRIMARY KEY,
+    grant_id BLOB NOT NULL REFERENCES grants (id),
+    message_id TEXT NOT NULL,
+    part TEXT NOT NULL,
+    nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS download_links_by_grant ON download_links (grant_id);
+
+CREATE INDEX IF NOT EXISTS download_links_by_expiry ON download_links (expires_at);
+";
+
 async fn apply_schema(pool: &SqlitePool) -> Result<(), StoreError> {
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(pool)
@@ -564,13 +587,19 @@ async fn apply_schema(pool: &SqlitePool) -> Result<(), StoreError> {
         1 => {
             apply_schema_script(pool, UPGRADE_1_TO_2, 2).await?;
             apply_schema_script(pool, UPGRADE_2_TO_3, 3).await?;
-            apply_schema_script(pool, UPGRADE_3_TO_4, SCHEMA_VERSION).await?;
+            apply_schema_script(pool, UPGRADE_3_TO_4, 4).await?;
+            apply_schema_script(pool, UPGRADE_4_TO_5, SCHEMA_VERSION).await?;
         }
         2 => {
             apply_schema_script(pool, UPGRADE_2_TO_3, 3).await?;
-            apply_schema_script(pool, UPGRADE_3_TO_4, SCHEMA_VERSION).await?;
+            apply_schema_script(pool, UPGRADE_3_TO_4, 4).await?;
+            apply_schema_script(pool, UPGRADE_4_TO_5, SCHEMA_VERSION).await?;
         }
-        3 => apply_schema_script(pool, UPGRADE_3_TO_4, SCHEMA_VERSION).await?,
+        3 => {
+            apply_schema_script(pool, UPGRADE_3_TO_4, 4).await?;
+            apply_schema_script(pool, UPGRADE_4_TO_5, SCHEMA_VERSION).await?;
+        }
+        4 => apply_schema_script(pool, UPGRADE_4_TO_5, SCHEMA_VERSION).await?,
         SCHEMA_VERSION => {}
         _ => {
             return Err(internal(StoreFault(
@@ -668,6 +697,7 @@ struct Hit {
     scope: String,
     services: Option<String>,
     apple_id: String,
+    account_id: i64,
     suspended: bool,
 }
 
@@ -849,6 +879,7 @@ fn opened(hit: &Hit, access: &str) -> Result<CallSecret, StoreError> {
     Ok(CallSecret {
         grant_id: GrantId(grant),
         apple_id: AppleId::try_from(hit.apple_id.as_str()).map_err(internal)?,
+        account_id: hit.account_id,
         secret,
         scope: Scope::parse(&hit.scope)?,
         services: services_of(hit)?,
@@ -936,7 +967,8 @@ async fn load<'e>(db: impl sqlx::SqliteExecutor<'e>, token: &str) -> Result<Hit,
                 seals.nonce AS nonce, seals.ciphertext AS ciphertext,
                 seals.expires_at AS expires_at, grants.status AS status, grants.scope AS scope,
                 grants.services AS services,
-                accounts.apple_id AS apple_id, accounts.suspended AS suspended
+                accounts.id AS account_id, accounts.apple_id AS apple_id,
+                accounts.suspended AS suspended
          FROM seals
          JOIN grants ON grants.id = seals.grant_id
          JOIN accounts ON accounts.id = grants.account_id
@@ -965,6 +997,7 @@ fn hit_from(row: &SqliteRow) -> Result<Hit, sqlx::Error> {
         scope: row.try_get("scope")?,
         services: row.try_get("services")?,
         apple_id: row.try_get("apple_id")?,
+        account_id: row.try_get("account_id")?,
         suspended: row.try_get::<i64, _>("suspended")? != 0,
     })
 }
@@ -1207,6 +1240,11 @@ async fn revoke(tx: &mut WriteTx, grant_id: &[u8]) -> Result<(), StoreError> {
         .execute(&mut **tx)
         .await
         .map_err(internal)?;
+    sqlx::query("DELETE FROM download_links WHERE grant_id = ?")
+        .bind(grant_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(internal)?;
     Ok(())
 }
 
@@ -1423,6 +1461,7 @@ mod tests {
             names,
             vec![
                 "accounts".to_owned(),
+                "download_links".to_owned(),
                 "grants".to_owned(),
                 "seals".to_owned(),
                 "stripe_events".to_owned(),
@@ -1435,7 +1474,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            version, 4,
+            version, 5,
             "the schema records user_version so a later package can migrate"
         );
         let temp = TempDb::new();
@@ -1448,7 +1487,7 @@ mod tests {
             .fetch_one(&opened.pool)
             .await
             .unwrap();
-        assert_eq!(again, 4, "opening an existing database keeps user_version");
+        assert_eq!(again, 5, "opening an existing database keeps user_version");
     }
 
     #[tokio::test]
@@ -1596,6 +1635,33 @@ mod tests {
             from_fresh,
             definitions(upgraded).await,
             "schema.sql and UPGRADE_3_TO_4 must agree"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_upgrade_script_and_the_fresh_schema_make_the_same_download_link_table() {
+        let fresh = Store::memory().await.unwrap();
+        let upgraded = empty_pool().await;
+        super::apply_schema_script(&upgraded, super::UPGRADE_4_TO_5, 5)
+            .await
+            .unwrap();
+        let definitions = |pool: SqlitePool| async move {
+            let rows: Vec<String> = sqlx::query_scalar(
+                "SELECT sql FROM sqlite_master WHERE tbl_name = 'download_links' AND sql IS NOT NULL ORDER BY name",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            rows.iter()
+                .map(|sql| sql.split_whitespace().collect::<Vec<_>>().join(" "))
+                .collect::<Vec<_>>()
+        };
+        let from_fresh = definitions(fresh.pool.clone()).await;
+        assert_eq!(from_fresh.len(), 3, "the table and its two indexes");
+        assert_eq!(
+            from_fresh,
+            definitions(upgraded).await,
+            "schema.sql and UPGRADE_4_TO_5 must agree"
         );
     }
 
@@ -1949,36 +2015,27 @@ mod tests {
         assert_eq!(call.apple_id.as_str(), "ada@icloud.com");
     }
 
+    /// A database path in a directory of its own, removed on drop.
     struct TempDb {
-        dir: std::path::PathBuf,
+        dir: tempfile::TempDir,
     }
 
     impl TempDb {
         fn new() -> Self {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let dir = std::env::temp_dir().join(format!("ibridge-store-{nanos}"));
-            std::fs::create_dir_all(&dir).unwrap();
-            Self { dir }
+            Self {
+                dir: tempfile::tempdir().unwrap(),
+            }
         }
 
         fn path(&self) -> std::path::PathBuf {
-            self.dir.join("store.db")
-        }
-    }
-
-    impl Drop for TempDb {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
+            self.dir.path().join("store.db")
         }
     }
 
     #[test]
     fn temp_db_dir_is_removed_on_drop() {
         let temp = TempDb::new();
-        let dir = temp.dir.clone();
+        let dir = temp.dir.path().to_owned();
         assert!(dir.is_dir(), "the store directory exists at {dir:?}");
         drop(temp);
         assert!(

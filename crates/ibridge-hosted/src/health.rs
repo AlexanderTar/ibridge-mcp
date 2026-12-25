@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `/healthz` says the process is up. `/readyz` says it can serve: the database
-//! answers and holds this build's schema. Railway restarts on `/readyz`; the
+//! answers and holds this build's schema. The host platform restarts on `/readyz`; the
 //! external uptime check watches `/healthz`.
 
 use axum::Router;
@@ -82,7 +82,7 @@ mod tests {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "wrong schema");
         assert!(body.contains("migrations"), "names the check: {body}");
 
-        sqlx::query("PRAGMA user_version = 4")
+        sqlx::query("PRAGMA user_version = 5")
             .execute(store.pool())
             .await
             .expect("restore version");

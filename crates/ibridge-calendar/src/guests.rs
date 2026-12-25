@@ -129,7 +129,8 @@ mod tests {
                 &with_guests(&["Guest@Example.com", "two@example.org"]),
             )
             .await
-            .expect("create with guests");
+            .expect("create with guests")
+            .path;
         let stored = stored(&fake, &path);
         let event = event(&stored);
         let organizer = event
@@ -169,12 +170,14 @@ mod tests {
         let empty = provider
             .create_event(&work(), &draft)
             .await
-            .expect("an empty guest list is no guests");
+            .expect("an empty guest list is no guests")
+            .path;
         draft.attendees = None;
         let none = provider
             .create_event(&work(), &draft)
             .await
-            .expect("no guest list");
+            .expect("no guest list")
+            .path;
         for path in [empty, none] {
             let stored = stored(&fake, &path);
             let event = event(&stored);
@@ -189,7 +192,8 @@ mod tests {
         let path = provider
             .create_event(&work(), &with_guests(&["a@example.com", "A@Example.COM"]))
             .await
-            .expect("create");
+            .expect("create")
+            .path;
         let stored = stored(&fake, &path);
         assert_eq!(
             event(&stored)

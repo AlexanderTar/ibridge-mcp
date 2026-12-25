@@ -4,7 +4,7 @@
 //!
 //! `/authorize` and `/account` share one [`SignInLimits`] so an attacker cannot
 //! get a second budget by switching pages. `/mcp` has a per-account budget of tool
-//! calls, and every route has a body limit and a timeout.
+//! calls and completions, and every route has a body limit and a timeout.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,7 +25,8 @@ use crate::middleware::CallAuth;
 /// The limits on the hosted HTTP surface.
 #[derive(Debug, Clone)]
 pub struct Guards {
-    /// Tool calls one account may make in any minute, across all its grants.
+    /// Tool calls and completions one account may make in any minute, across all its
+    /// grants.
     pub calls_per_minute: usize,
     /// The largest request body any route accepts.
     pub body_bytes: usize,
@@ -104,19 +105,19 @@ pub(crate) fn around(app: Router, guards: &Guards) -> Router {
         ))
 }
 
-/// The per-account budget of tool calls.
+/// The per-account budget of tool calls and completions.
 #[derive(Debug)]
 pub(crate) struct CallLimit {
     limiter: Limiter,
     body_bytes: usize,
 }
 
-/// Counts the tool calls an account makes, behind the token check.
+/// Counts the requests an account makes that read it, behind the token check.
 ///
-/// Only `tools/call` messages spend the budget, so a client can still list tools and
-/// say who it is when it is out of calls. The count reads the body, so it sits behind
-/// the same size limit as everything else. The key is the account's address, which is
-/// lowercase, so every spelling of it shares one budget.
+/// Only `tools/call` and `completion/complete` messages spend the budget, so a client can
+/// still list tools and say who it is when it is out of calls. The count reads the body,
+/// so it sits behind the same size limit as everything else. The key is the account's
+/// address, which is lowercase, so every spelling of it shares one budget.
 pub(crate) fn limit_calls(mcp: Router, guards: &Guards) -> Router {
     let limit = Arc::new(CallLimit {
         limiter: Limiter::new(guards.calls_per_minute, Duration::from_mins(1)),
@@ -145,7 +146,7 @@ async fn count_calls(
     let Ok(bytes) = to_bytes(body, limit.body_bytes).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
-    let calls = tool_calls_in(&bytes);
+    let calls = counted_in(&bytes);
     if calls > 0 && !limit.limiter.allow_n(&account, calls, Instant::now()) {
         let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();
         response
@@ -157,13 +158,17 @@ async fn count_calls(
         .await
 }
 
-/// How many `tools/call` messages `body` holds. Text that is not JSON-RPC counts as one call.
-fn tool_calls_in(body: &[u8]) -> usize {
-    let is_call =
-        |message: &Value| message.get("method").and_then(Value::as_str) == Some("tools/call");
+/// How many messages in `body` spend the budget. Text that is not JSON-RPC counts as one.
+fn counted_in(body: &[u8]) -> usize {
+    let spends = |message: &Value| {
+        matches!(
+            message.get("method").and_then(Value::as_str),
+            Some("tools/call" | "completion/complete")
+        )
+    };
     match serde_json::from_slice::<Value>(body) {
-        Ok(Value::Array(batch)) => batch.iter().filter(|message| is_call(message)).count(),
-        Ok(message) => usize::from(is_call(&message)),
+        Ok(Value::Array(batch)) => batch.iter().filter(|message| spends(message)).count(),
+        Ok(message) => usize::from(spends(&message)),
         Err(_) => 1,
     }
 }
@@ -227,21 +232,19 @@ mod tests {
     }
 
     #[test]
-    fn only_tools_call_messages_count_and_junk_counts_as_one() {
-        use super::tool_calls_in;
+    fn only_calls_and_completions_count_and_junk_counts_as_one() {
+        use super::counted_in;
         let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}"#;
         let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
-        assert_eq!(tool_calls_in(call.as_bytes()), 1);
-        assert_eq!(tool_calls_in(list.as_bytes()), 0);
+        let complete = r#"{"jsonrpc":"2.0","id":3,"method":"completion/complete","params":{}}"#;
+        assert_eq!(counted_in(call.as_bytes()), 1);
+        assert_eq!(counted_in(complete.as_bytes()), 1);
+        assert_eq!(counted_in(list.as_bytes()), 0);
         assert_eq!(
-            tool_calls_in(format!("[{call},{list},{call}]").as_bytes()),
+            counted_in(format!("[{call},{list},{complete}]").as_bytes()),
             2
         );
-        assert_eq!(
-            tool_calls_in(b"not json"),
-            1,
-            "unreadable bodies are not free"
-        );
+        assert_eq!(counted_in(b"not json"), 1, "unreadable bodies are not free");
     }
 
     #[test]
@@ -289,7 +292,48 @@ mod guard_tests {
         futures::stream::iter(chunks)
     }
     use crate::store::{Scope, Store};
-    use crate::test_app::{HANG, app_over, app_with, call, rpc_request, send, token, tool_request};
+    use crate::test_app::{
+        HANG, app_over, app_with, call, completion_request, rpc_request, send, token, tool_request,
+    };
+
+    // A completion reads the account like a tool call, so it comes out of the same budget.
+    #[tokio::test]
+    async fn completions_spend_the_account_call_budget() {
+        let store = Store::memory().await.expect("store");
+        let guards = Guards {
+            calls_per_minute: 3,
+            ..Guards::default()
+        };
+        let app = app_with(&store, &guards).await;
+        let bearer = token(&store, "ada@icloud.com", "pw", Scope::ReadWrite).await;
+
+        for n in 0..3 {
+            let reply = send(&app, completion_request(&bearer)).await;
+            assert_eq!(
+                reply.status,
+                StatusCode::OK,
+                "completion {n}: {}",
+                reply.text
+            );
+        }
+        let refused = send(&app, completion_request(&bearer)).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "a completion past the budget: {}",
+            refused.text
+        );
+        let call = send(
+            &app,
+            tool_request(&bearer, "mail_list_mailboxes", &json!({})),
+        )
+        .await;
+        assert_eq!(
+            call.status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "the budget is shared with tool calls"
+        );
+    }
 
     #[tokio::test]
     async fn per_account_60_calls_per_min() {
@@ -343,7 +387,7 @@ mod guard_tests {
         assert_eq!(
             listing.status,
             StatusCode::OK,
-            "only tool calls are counted: {}",
+            "listing tools is not counted: {}",
             listing.text
         );
         let (status, body) = call(&app, &other, "mail_list_mailboxes", &json!({})).await;

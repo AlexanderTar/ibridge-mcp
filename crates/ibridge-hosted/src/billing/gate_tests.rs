@@ -13,10 +13,12 @@ use serde_json::{Value, json};
 
 use super::{BillingConfig, TaxMode};
 use crate::billing::fakes::FAKE_SECRET_KEY;
+use crate::logging::json_subscriber;
 use crate::oauth::{Access as WhoMaySignIn, validated_by};
 use crate::store::{Scope, Store, User, ValidatedCredentials};
 use crate::test_app::{
-    AcceptAll, FakeBackend, SECRET_SUBJECT, call, info, rpc_request, send, tool_request,
+    AcceptAll, Captured, FakeBackend, SECRET_SUBJECT, call, completion_request, info, rpc_request,
+    send, tool_request,
 };
 
 const ASP: &str = "app-pass-word-1234";
@@ -170,6 +172,25 @@ async fn tools_call_denied_without_access_returns_is_error_with_account_link() {
 }
 
 #[tokio::test]
+async fn completions_need_a_plan() {
+    let store = Store::memory().await.expect("store");
+    let linked = user(&store).await;
+    let app = app(&store, Some(billing())).await;
+    let bearer = token_for(&store, Some(&linked)).await;
+    let suggested = async || {
+        let reply = send(&app, completion_request(&bearer)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+        result_of(&reply.text)["completion"]["values"].clone()
+    };
+    assert_eq!(suggested().await, json!([]), "no plan, so nothing is read");
+    store
+        .set_complimentary(linked.id, true)
+        .await
+        .expect("comp");
+    assert_eq!(suggested().await, json!(["INBOX"]));
+}
+
+#[tokio::test]
 async fn tools_list_works_without_access() {
     let store = Store::memory().await.expect("store");
     let linked = user(&store).await;
@@ -291,4 +312,67 @@ async fn a_denied_call_is_a_tool_error_not_an_http_error_for_every_tool() {
     let bearer = token_for(&store, Some(&linked)).await;
     let reply = send(&app, tool_request(&bearer, "account_status", &json!({}))).await;
     assert_denied(reply.status, &reply.text);
+}
+
+/// The `tool call failed` events in `logs`, as JSON.
+fn failure_events(logs: &Captured) -> Vec<Value> {
+    logs.text()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["fields"]["message"] == "tool call failed")
+        .collect()
+}
+
+#[tokio::test]
+async fn a_call_denied_for_want_of_a_plan_is_logged_with_the_tool_and_no_account_detail() {
+    let store = Store::memory().await.expect("store");
+    let linked = user(&store).await;
+    let app = app(&store, Some(billing())).await;
+    let bearer = token_for(&store, Some(&linked)).await;
+    let logs = Captured::default();
+    let _guard =
+        tracing::subscriber::set_default(json_subscriber(logs.clone(), tracing::Level::INFO));
+    let (status, body) = search(&app, &bearer).await;
+    assert_denied(status, &body);
+
+    let events = failure_events(&logs);
+    assert_eq!(
+        events.len(),
+        1,
+        "one event per failed call: {}",
+        logs.text()
+    );
+    assert_eq!(events[0]["fields"]["tool"], "mail_search");
+    assert_eq!(events[0]["fields"]["kind"], "no_plan");
+    assert_eq!(events[0]["level"], "WARN");
+    let text = logs.text();
+    for secret in [ADA, ASP, bearer.as_str()] {
+        assert!(!text.contains(secret), "{secret} reached the log: {text}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_call_through_an_account_is_logged_once() {
+    let store = Store::memory().await.expect("store");
+    let linked = user(&store).await;
+    store
+        .set_complimentary(linked.id, true)
+        .await
+        .expect("comp");
+    let app = app(&store, Some(billing())).await;
+    let bearer = token_for(&store, Some(&linked)).await;
+    let logs = Captured::default();
+    let _guard =
+        tracing::subscriber::set_default(json_subscriber(logs.clone(), tracing::Level::INFO));
+    call(&app, &bearer, "mail_search", &json!({ "limit": 5000 })).await;
+
+    let events = failure_events(&logs);
+    assert_eq!(
+        events.len(),
+        1,
+        "the hosted wrapper and the server log one event between them: {}",
+        logs.text()
+    );
+    assert_eq!(events[0]["fields"]["tool"], "mail_search");
+    assert_eq!(events[0]["fields"]["kind"], "invalid_params");
 }

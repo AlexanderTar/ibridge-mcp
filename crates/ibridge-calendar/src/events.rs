@@ -8,12 +8,15 @@ use calcard::icalendar::{ICalendar, ICalendarProperty};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use http::{Method, Request};
 use ibridge_core::{
-    Calendar, CalendarProvider, CoreError, ETag, Event, EventDraft, EventList, EventQuery,
-    ResourcePath, UpdateScope,
+    Calendar, CalendarProvider, CoreError, Created, ETag, Event, EventDraft, EventList, EventQuery,
+    MAX_NAMED_SKIPS, ResourcePath, SkipReason, Skipped, UpdateScope,
 };
+use ibridge_dav::multistatus::Entry;
 
 use crate::CalDavProvider;
-use crate::collections::{Collection, Home, protocol, status_error};
+use crate::collections::{
+    Collection, Home, is_collection_row, protocol, skipped_name, status_error,
+};
 use crate::guests;
 use crate::ical::{self, Granularity};
 use crate::recurrence::{self, Occurrence, Window, format_instant, zone_name};
@@ -57,6 +60,7 @@ impl CalendarProvider for CalDavProvider {
         Ok(EventList {
             events: found.events.into_iter().map(|(_, event)| event).collect(),
             warnings: found.warnings,
+            skipped: found.skipped,
         })
     }
 
@@ -72,7 +76,7 @@ impl CalendarProvider for CalDavProvider {
         &self,
         calendar: &ResourcePath,
         draft: &EventDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    ) -> Result<Created, CoreError> {
         // Everything that can refuse a guest list runs before the first request.
         let guests = checked_guests(draft)?;
         let reservation = guests
@@ -103,13 +107,14 @@ impl CalendarProvider for CalDavProvider {
         let text = ical::new_event_text(&uid, Utc::now(), draft, invite.as_ref())?;
         let path =
             ResourcePath::try_from(format!("{key}/{uid}.ics").as_str()).map_err(|_| protocol())?;
-        self.client
+        let etag = self
+            .client
             .put_new(&home.url_of(path.as_str()), &text, ICS_TYPE)
             .await?;
         if let Some(reservation) = reservation {
             reservation.commit();
         }
-        Ok(path)
+        Ok(Created { path, etag })
     }
 
     async fn update_event(
@@ -186,6 +191,20 @@ fn checked_guests(draft: &EventDraft) -> Result<Option<Vec<String>>, CoreError> 
 struct Found {
     events: Vec<(i64, Event)>,
     warnings: u32,
+    skipped: Vec<Skipped>,
+}
+
+impl Found {
+    /// Counts an item left out and names it, for the first few.
+    fn skip(&mut self, entry: &Entry, reason: SkipReason) {
+        self.warnings += 1;
+        if self.skipped.len() < MAX_NAMED_SKIPS {
+            self.skipped.push(Skipped {
+                name: skipped_name(entry),
+                reason,
+            });
+        }
+    }
 }
 
 /// A resource as the server holds it.
@@ -253,23 +272,33 @@ impl CalDavProvider {
             .query(home, collection, time_range_query(window))
             .await?;
         for entry in entries {
-            let (Some(text), Some(etag)) = (entry.calendar_data.as_deref(), entry.etag.as_deref())
-            else {
+            if is_collection_row(&entry) {
+                continue;
+            }
+            let Some(text) = entry.calendar_data.as_deref() else {
+                found.skip(&entry, SkipReason::NoData);
                 continue;
             };
-            let parsed = (
-                home.relative(&entry.href)
-                    .and_then(|relative| ResourcePath::try_from(relative.as_str()).ok()),
-                ETag::try_from(etag).ok(),
+            let Some(path) = home
+                .relative(&entry.href)
+                .and_then(|relative| ResourcePath::try_from(relative.as_str()).ok())
+            else {
+                found.skip(&entry, SkipReason::UnreadableName);
+                continue;
+            };
+            let (Some(etag), Some(ical)) = (
+                entry
+                    .etag
+                    .as_deref()
+                    .and_then(|etag| ETag::try_from(etag).ok()),
                 ical::parse(text),
-            );
-            let (Some(path), Some(etag), Some(ical)) = parsed else {
-                found.warnings += 1;
+            ) else {
+                found.skip(&entry, SkipReason::Unreadable);
                 continue;
             };
             let expansion = recurrence::expand(&ical, Some(window));
             if expansion.had_errors {
-                found.warnings += 1;
+                found.skip(&entry, SkipReason::IncompleteRecurrence);
             }
             found
                 .events
@@ -295,9 +324,15 @@ fn choose_collections<'a>(
         .iter()
         .map(|path| {
             let key = path.as_str().trim_end_matches('/');
-            all.iter()
-                .find(|c| c.path.as_str().trim_end_matches('/') == key && c.holds_events)
-                .ok_or(CoreError::NotFound)
+            let found = all
+                .iter()
+                .find(|c| c.path.as_str().trim_end_matches('/') == key)
+                .ok_or(CoreError::NotFound)?;
+            if found.holds_events {
+                Ok(found)
+            } else {
+                Err(CoreError::NotACalendar)
+            }
         })
         .collect()
 }
@@ -366,7 +401,8 @@ fn to_event(ical: &ICalendar, occurrence: &Occurrence, path: ResourcePath, etag:
 #[cfg(test)]
 mod tests {
     use ibridge_core::{
-        CalendarProvider, CoreError, ETag, EventDraft, EventQuery, ResourcePath, UpdateScope,
+        CalendarProvider, CoreError, ETag, EventDraft, EventQuery, ResourcePath, SkipReason,
+        Skipped, UpdateScope,
     };
 
     use crate::test_support::{setup, vcalendar};
@@ -465,6 +501,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn listing_events_of_a_reminders_list_says_to_use_reminders_list() {
+        let (fake, provider) = setup().await;
+        fake.add_collection("tasks", "Groceries", &["VTODO"]);
+        let mut query = query("2026-11-16T00:00:00Z", "2026-11-17T00:00:00Z");
+        query.calendars = vec![ResourcePath::try_from("tasks/").expect("path")];
+        let error = provider
+            .list_events(&query)
+            .await
+            .expect_err("a reminders list holds no events");
+        assert_eq!(
+            error,
+            CoreError::NotACalendar,
+            "a reminders list is not a calendar, and not a missing one"
+        );
+        query.calendars = vec![ResourcePath::try_from("nowhere/").expect("path")];
+        let missing = provider
+            .list_events(&query)
+            .await
+            .expect_err("no such calendar");
+        assert!(matches!(missing, CoreError::NotFound), "got {missing:?}");
+    }
+
+    #[tokio::test]
     async fn list_events_skips_bad_item_with_warning() {
         let (fake, provider) = setup().await;
         fake.put("work", "broken.ics", "this is not an icalendar object");
@@ -483,6 +542,49 @@ mod tests {
         assert_eq!(list.events.len(), 1, "only the good event is listed");
         assert_eq!(list.events[0].summary, "Fine");
         assert_eq!(list.warnings, 1, "the bad item is counted");
+        assert_eq!(
+            list.skipped,
+            [Skipped {
+                name: "broken.ics".to_owned(),
+                reason: SkipReason::Unreadable,
+            }],
+            "the warning names the file and says why"
+        );
+    }
+
+    #[tokio::test]
+    async fn list_events_keeps_an_event_whose_file_name_holds_a_colon_and_percent_escape() {
+        let (fake, provider) = setup().await;
+        // iCloud names the file after the imported UID, here a URL with its slash escaped.
+        let file = "51197-1665691200@https:%252Fwww.example.co.uk.ics";
+        fake.put(
+            "work",
+            file,
+            &vcalendar(
+                "BEGIN:VEVENT\nUID:51197-1665691200@https://www.example.co.uk\n\
+                 DTSTAMP:20261101T000000Z\nDTSTART:20261116T090000Z\n\
+                 DTEND:20261116T100000Z\nSUMMARY:Imported\nEND:VEVENT",
+            ),
+        );
+        let list = provider
+            .list_events(&query("2026-11-16T00:00:00Z", "2026-11-17T00:00:00Z"))
+            .await
+            .expect("list events");
+        assert_eq!(
+            list.warnings, 0,
+            "the event is readable, so nothing is skipped"
+        );
+        let [event] = list.events.as_slice() else {
+            panic!(
+                "expected the imported event, got {} events",
+                list.events.len()
+            );
+        };
+        let read = provider
+            .get_event(&event.path)
+            .await
+            .expect("the listed path reads the same event back");
+        assert_eq!(read.summary, "Imported");
     }
 
     #[tokio::test]
@@ -706,12 +808,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_created_event_can_be_changed_with_the_etag_create_returned() {
+        let (fake, provider) = setup().await;
+        fake.put_answers_without_etag();
+        let created = provider
+            .create_event(&work(), &draft("Lunch", "2026-11-16T12:00:00Z", ""))
+            .await
+            .expect("create when the PUT reply has no ETag");
+        let moved = draft("Lunch", "2026-11-16T13:00:00Z", "2026-11-16T14:00:00Z");
+        provider
+            .update_event(
+                &created.path,
+                created.etag.as_ref().expect("the etag was read back"),
+                &moved,
+                &UpdateScope::Series,
+            )
+            .await
+            .expect("the etag create returned is the stored one, so the update matches");
+        let file = created
+            .path
+            .as_str()
+            .strip_prefix("work/")
+            .expect("under the collection");
+        let body = fake.body("work", file).expect("stored");
+        assert!(body.contains("20261116T130000Z"), "{body}");
+    }
+
+    #[tokio::test]
     async fn create_always_writes_dtend() {
         let (fake, provider) = setup().await;
         let utc = provider
             .create_event(&work(), &draft("Lunch", "2026-11-16T12:00:00Z", ""))
             .await
-            .expect("create without an end");
+            .expect("create without an end")
+            .path;
         let file = utc
             .as_str()
             .strip_prefix("work/")
@@ -741,7 +871,8 @@ mod tests {
         let path = provider
             .create_event(&work(), &zoned)
             .await
-            .expect("create zoned");
+            .expect("create zoned")
+            .path;
         let body = fake
             .body("work", path.as_str().strip_prefix("work/").expect("prefix"))
             .expect("stored");
@@ -757,7 +888,8 @@ mod tests {
         let day = provider
             .create_event(&work(), &draft("Offsite", "2026-11-20", ""))
             .await
-            .expect("create all-day");
+            .expect("create all-day")
+            .path;
         let body = fake
             .body("work", day.as_str().strip_prefix("work/").expect("prefix"))
             .expect("stored");

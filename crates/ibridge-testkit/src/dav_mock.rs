@@ -83,7 +83,10 @@ struct State {
     log: Vec<LoggedRequest>,
     counter: u64,
     fail_next_put: Option<u16>,
+    put_without_etag: bool,
+    get_fails: Option<u16>,
     address_set: Option<String>,
+    collection_row: bool,
 }
 
 /// An in-memory `CalDAV` server. Dropping it stops the listener.
@@ -186,10 +189,27 @@ impl FakeCalDav {
         self.lock().address_set = Some(hrefs_xml.to_owned());
     }
 
+    /// Makes every `REPORT` start with a row for the collection itself, with an `ETag` and no
+    /// data, as iCloud answers.
+    pub fn report_lists_the_collection(&self) {
+        self.lock().collection_row = true;
+    }
+
     /// Makes the next `PUT` answer `status` and store nothing, as when another
     /// client wins the race.
     pub fn fail_next_put_with(&self, status: u16) {
         self.lock().fail_next_put = Some(status);
+    }
+
+    /// Makes every `PUT` answer with no `ETag` header, as iCloud does for a create. The
+    /// resource is stored with an `ETag` that a `GET` or `PROPFIND` returns.
+    pub fn put_answers_without_etag(&self) {
+        self.lock().put_without_etag = true;
+    }
+
+    /// Makes every `GET` answer `status`, as when the server fails after a write.
+    pub fn get_fails_with(&self, status: u16) {
+        self.lock().get_fails = Some(status);
     }
 
     /// Names of the resources stored in a collection.
@@ -362,6 +382,15 @@ fn report(state: &State, request: &LoggedRequest) -> ResponseTemplate {
     let mut responses = String::new();
     // A multiget names the resources it wants; a query lists everything.
     let multiget = request.body.contains("multiget");
+    if state.collection_row {
+        let _ = write!(
+            responses,
+            "<response><href>{}{slug}/</href><propstat><prop>\
+             <getetag>\"collection-1\"</getetag></prop>\
+             <status>HTTP/1.1 200 OK</status></propstat></response>",
+            state.flavor.home()
+        );
+    }
     for (file, item) in &collection.items {
         if multiget && !request.body.contains(&format!("/{slug}/{file}<")) {
             continue;
@@ -419,7 +448,12 @@ fn put_item(state: &mut State, request: &LoggedRequest) -> ResponseTemplate {
             },
         );
     }
-    ResponseTemplate::new(if created { 201 } else { 204 }).insert_header("etag", etag.as_str())
+    let reply = ResponseTemplate::new(if created { 201 } else { 204 });
+    if state.put_without_etag {
+        reply
+    } else {
+        reply.insert_header("etag", etag.as_str())
+    }
 }
 
 fn delete_item(state: &mut State, request: &LoggedRequest) -> ResponseTemplate {
@@ -442,6 +476,9 @@ fn delete_item(state: &mut State, request: &LoggedRequest) -> ResponseTemplate {
 }
 
 fn get_item(state: &State, request: &LoggedRequest) -> ResponseTemplate {
+    if let Some(status) = state.get_fails {
+        return ResponseTemplate::new(status);
+    }
     let Some((slug, Some(file))) = collection_slug(state, &request.path) else {
         return ResponseTemplate::new(404);
     };

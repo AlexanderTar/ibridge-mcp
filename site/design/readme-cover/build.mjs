@@ -1,10 +1,13 @@
-// README cover options for iBridge. Writes one SVG per option and theme, plus a 2x PNG of each.
-// Run on macOS (text uses system Helvetica Neue and Menlo): node site/design/readme-cover/build.mjs
-// Needs rsvg-convert (brew install librsvg). Colours are the tokens in ../tokens.css.
+// README cover options for iBridge. Writes one SVG per option and theme, plus a 2x PNG of each,
+// and social-preview.png (1280x640) for the repository's GitHub social preview (uploaded by hand).
+// Run: npm ci --prefix site && node site/design/readme-cover/build.mjs
+// Text and logos are paths (../../scripts/outline.mjs), so no system font is involved.
+// Colours are the tokens in ../tokens.css.
 import { writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Resvg } from "@resvg/resvg-js";
+import { lockup, text, wordmark } from "../../scripts/outline.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 const W = 1280, H = 400;
@@ -22,8 +25,6 @@ const dark = {
 };
 const INK = "#0F2538", TEAL = "#0B7A80", CORAL = "#E0532B";
 
-const SANS = "Helvetica Neue, Helvetica, Arial, sans-serif";
-const MONO = "Menlo, ui-monospace, Consolas, monospace";
 const TAGLINE = "Your iCloud, in your AI assistant.";
 const SERVICES = "Mail · Calendar · Contacts";
 
@@ -64,7 +65,7 @@ ${body}
 `;
 
 // ---------- 1 · Wordmark: the og.png card as a wide banner (light + dark) ----------
-function wordmark(t, scheme) {
+function card(t, scheme) {
   const id = `wm-${scheme}`;
   const defs = `<linearGradient id="${id}-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${t.sky}"/><stop offset="1" stop-color="${t.bg}"/></linearGradient>`;
   const body = `
@@ -72,11 +73,9 @@ function wordmark(t, scheme) {
     <rect x="0" y="376" width="${W}" height="24" fill="${t.brand}"/>
     <rect x="0" y="370" width="${W}" height="6" fill="${t.accent}"/>
     ${tile(232, 85, 200, t, `${id}-tile`)}
-    <g font-family="${SANS}">
-      <text x="484" y="180" font-size="104" font-weight="700" letter-spacing="-3" fill="${t.text}">iBridge</text>
-      <text x="487" y="240" font-size="38" fill="${t.text2}">${TAGLINE}</text>
-      <text x="487" y="292" font-size="28" font-weight="600" fill="${t.link}">${SERVICES}</text>
-    </g>`;
+    ${wordmark(484, 180, 104, t.text)}
+    ${text(487, 240, TAGLINE, { size: 38, fill: t.text2 })}
+    ${text(487, 292, SERVICES, { size: 28, weight: 600, fill: t.link })}`;
   return frame(id, t.bg, t.border, body, { defs });
 }
 
@@ -89,33 +88,30 @@ function chat(t, scheme) {
   const wx = 680, wy = 52, ww = 536;
   const event = (y, title, time) => `
       <rect x="${wx + 46}" y="${y - 22}" width="5" height="32" rx="2.5" fill="${t.accent}"/>
-      <text x="${wx + 64}" y="${y}" font-size="21" fill="${t.text}">${title}</text>
-      <text x="${wx + 410}" y="${y}" font-size="19" fill="${t.text3}" text-anchor="end">${time}</text>`;
+      ${text(wx + 64, y, title, { size: 21, fill: t.text })}
+      ${text(wx + 410, y, time, { size: 19, fill: t.text3, anchor: "end" })}`;
   const body = `
     <rect width="${W}" height="${H}" fill="url(#${id}-sky)"/>
-    <g font-family="${SANS}">
-      ${mark(72, 62, 44, t.brand, t.accent)}
-      <text x="126" y="98" font-size="34" font-weight="700" letter-spacing="-0.8" fill="${t.text}">iBridge</text>
-      <text x="72" y="196" font-size="58" font-weight="700" letter-spacing="-1.8" fill="${t.text}">Your iCloud,</text>
-      <text x="72" y="262" font-size="58" font-weight="700" letter-spacing="-1.8" fill="${t.text}">in your AI assistant.</text>
-      <text x="74" y="324" font-size="27" font-weight="600" fill="${t.link}">${SERVICES}</text>
-    </g>
-    <g font-family="${SANS}" filter="url(#${id}-shadow)">
+    ${lockup(scheme === "light" ? "standard" : "on-dark", 66, 46, 68)}
+    ${text(72, 196, "Your iCloud,", { size: 58, weight: 700, tracking: -1, fill: t.text })}
+    ${text(72, 262, "in your AI assistant.", { size: 58, weight: 700, tracking: -1, fill: t.text })}
+    ${text(74, 324, SERVICES, { size: 27, weight: 600, fill: t.link })}
+    <g filter="url(#${id}-shadow)">
       <rect x="${wx}" y="${wy}" width="${ww}" height="420" rx="20" fill="${t.surface}" stroke="${t.border}" stroke-width="1.5"/>
     </g>
-    <g font-family="${SANS}">
+    <g>
       <path d="M${wx + 0.75} ${wy + 52} V${wy + 20} a19.25 19.25 0 0 1 19.25 -19.25 H${wx + ww - 20} a19.25 19.25 0 0 1 19.25 19.25 V${wy + 52} Z" fill="${scheme === "light" ? "#F5F7F8" : "#0F1720"}"/>
       <path d="M${wx} ${wy + 52} H${wx + ww}" stroke="${t.border}" stroke-width="1.5"/>
       <circle cx="${wx + 26}" cy="${wy + 26}" r="6" fill="${t.borderStrong}"/><circle cx="${wx + 46}" cy="${wy + 26}" r="6" fill="${t.borderStrong}"/><circle cx="${wx + 66}" cy="${wy + 26}" r="6" fill="${t.borderStrong}"/>
-      <text x="${wx + 86}" y="${wy + 33}" font-size="18" font-weight="500" fill="${t.text3}">Your assistant</text>
+      ${text(wx + 86, wy + 33, "Your assistant", { size: 18, weight: 500, fill: t.text3 })}
       <!-- user bubble: DS .bubble-user, 18 px radius with a 6 px bottom-right corner (components.css) -->
       <path d="M${wx + 154} ${wy + 78} H${wx + 492} a18 18 0 0 1 18 18 V${wy + 126} a6 6 0 0 1 -6 6 H${wx + 154} a18 18 0 0 1 -18 -18 V${wy + 96} a18 18 0 0 1 18 -18 Z" fill="${t.brand}"/>
-      <text x="${wx + 488}" y="${wy + 113}" font-size="21" font-weight="500" fill="${t.onBrand}" text-anchor="end">What's on my calendar tomorrow?</text>
+      ${text(wx + 488, wy + 113, "What’s on my calendar tomorrow?", { size: 21, weight: 500, fill: t.onBrand, anchor: "end" })}
       <!-- assistant bubble -->
       <rect x="${wx + 24}" y="${wy + 152}" width="414" height="214" rx="20" fill="${t.sunken}" stroke="${t.border}" stroke-width="1.5"/>
       <rect x="${wx + 40}" y="${wy + 170}" width="186" height="32" rx="16" fill="${t.tint}"/>
       ${mark(wx + 48, wy + 176, 20, t.brand, t.accent)}
-      <text x="${wx + 74}" y="${wy + 192}" font-size="17" font-weight="600" fill="${t.link}">iBridge · Calendar</text>
+      ${text(wx + 74, wy + 192, "iBridge · Calendar", { size: 17, weight: 600, fill: t.link })}
       ${event(wy + 240, "Team planning", "09:30")}
       ${event(wy + 288, "Lunch with Sam", "12:30")}
       ${event(wy + 336, "Dentist", "14:00")}
@@ -143,12 +139,10 @@ function bridge() {
       <path d="M${x - 46} ${deckY - 26} h30 M${x - 38} ${deckY - 44} h22" stroke="${C.teal}" stroke-opacity="0.35" stroke-width="3" stroke-linecap="round"/>`;
   const body = `
     <rect width="${W}" height="${H}" fill="url(#${id}-dusk)"/>
-    <g font-family="${SANS}">
-      <text x="72" y="168" font-size="88" font-weight="700" letter-spacing="-2.5" fill="${C.text}">iBridge</text>
-      <text x="74" y="224" font-size="32" fill="${C.text2}">Your iCloud,</text>
-      <text x="74" y="264" font-size="32" fill="${C.text2}">in your AI assistant.</text>
-      <text x="74" y="322" font-size="24" font-weight="600" fill="${C.link}">${SERVICES}</text>
-    </g>
+    ${wordmark(72, 168, 88, C.text)}
+    ${text(74, 224, "Your iCloud,", { size: 32, fill: C.text2 })}
+    ${text(74, 264, "in your AI assistant.", { size: 32, fill: C.text2 })}
+    ${text(74, 322, SERVICES, { size: 24, weight: 600, fill: C.link })}
     <!-- arch and posts -->
     <path d="M${ax0} ${foot} Q${(ax0 + ax1) / 2} ${2 * crown - foot} ${ax1} ${foot}" fill="none" stroke="${C.teal}" stroke-width="8" stroke-linecap="round"/>
     ${posts}
@@ -159,10 +153,8 @@ function bridge() {
     <path d="M528 ${deckY} H1228" stroke="${C.coral}" stroke-width="7" stroke-linecap="round"/>
     <!-- iCloud side: the Cloud Arch cloud, sitting on the deck -->
     <path fill="${C.teal}" fill-rule="evenodd" transform="translate(${540 - 10 * 3.6} ${deckY - 3 - 44 * 3.6}) scale(3.6) translate(0 4)" d="${CLOUD}"/>
-    <g font-family="${SANS}" font-size="20" font-weight="600" fill="${C.text2}">
-      <text x="619" y="${deckY + 46}" text-anchor="middle">Your iCloud</text>
-      <text x="1144" y="${deckY + 46}" text-anchor="middle">Your assistant</text>
-    </g>
+    ${text(619, deckY + 46, "Your iCloud", { size: 20, weight: 600, fill: C.text2, anchor: "middle" })}
+    ${text(1144, deckY + 46, "Your assistant", { size: 20, weight: 600, fill: C.text2, anchor: "middle" })}
     <!-- Mail, Calendar, Contacts crossing the deck -->
     ${pill("mail", 762)}${pill("calendar", 868)}${pill("contacts", 974)}
     <!-- assistant side: a chat bubble -->
@@ -181,35 +173,53 @@ function connector() {
     <rect width="${W}" height="${H}" fill="url(#${id}-teal)"/>
     <svg x="${W - right * 0.45}" y="${H - right * 0.42}" width="${right}" height="${right}" viewBox="6 8 52 52" opacity="0.10">${markInner("#FFFFFF", "#FFFFFF")}</svg>
     <svg x="${-big * 0.42}" y="${H - big * 0.42}" width="${big * 0.8}" height="${big * 0.8}" viewBox="6 8 52 52" opacity="0.06">${markInner("#FFFFFF", "#FFFFFF")}</svg>
-    <g font-family="${SANS}" text-anchor="middle">
-      ${mark(W / 2 - 92, 44, 46, "#FFFFFF", "#FFB49B")}
-      <text x="${W / 2 + 28}" y="81" font-size="36" font-weight="700" letter-spacing="-0.8" fill="#FFFFFF">iBridge</text>
-      <text x="${W / 2}" y="178" font-size="60" font-weight="700" letter-spacing="-1.8" fill="#FFFFFF">${TAGLINE}</text>
-      <text x="${W / 2}" y="232" font-size="28" font-weight="500" fill="#FFFFFF">${SERVICES}</text>
-    </g>
+    ${lockup("on-colour", W / 2, 32, 72, { anchor: "middle" })}
+    ${text(W / 2, 178, TAGLINE, { size: 60, weight: 700, tracking: -1, fill: "#FFFFFF", anchor: "middle" })}
+    ${text(W / 2, 232, SERVICES, { size: 28, weight: 500, fill: "#FFFFFF", anchor: "middle" })}
     <!-- connector URL box -->
     <rect x="${W / 2 - 300}" y="276" width="600" height="68" rx="34" fill="#FFFFFF"/>
     <rect x="${W / 2 - 292}" y="284" width="148" height="52" rx="26" fill="#E3F2F2"/>
-    <g font-family="${SANS}" font-size="20" font-weight="600" fill="#0A6C72" text-anchor="middle"><text x="${W / 2 - 218}" y="317">Connector</text></g>
-    <text x="${W / 2 + 76}" y="319" font-family="${MONO}" font-size="25" fill="${INK}" text-anchor="middle">https://mcp.ibridge.fyi/mcp</text>
+    ${text(W / 2 - 218, 317, "Connector", { size: 20, weight: 600, fill: "#0A6C72", anchor: "middle" })}
+    ${text(W / 2 + 76, 319, "https://mcp.ibridge.fyi/mcp", { size: 26, fill: INK, anchor: "middle" })}
     <rect x="0" y="392" width="${W}" height="8" fill="${CORAL}"/>`;
   return frame(id, TEAL, null, body, { defs });
 }
 
+// ---------- GitHub social preview: 1280 x 640, content well inside the edges GitHub may crop ----------
+function social() {
+  const t = light;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <defs><linearGradient id="so-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${t.sky}"/><stop offset="1" stop-color="${t.bg}"/></linearGradient></defs>
+  <rect width="1280" height="640" fill="url(#so-sky)"/>
+  ${lockup("standard", 640, 120, 232, { anchor: "middle" })}
+  ${text(640, 430, TAGLINE, { size: 52, fill: t.text2, anchor: "middle" })}
+  ${text(640, 500, SERVICES, { size: 34, weight: 600, fill: t.link, anchor: "middle" })}
+  <rect x="0" y="616" width="1280" height="24" fill="${t.brand}"/>
+  <rect x="0" y="610" width="1280" height="6" fill="${t.accent}"/>
+</svg>
+`;
+}
+
+// A missing token interpolates as "undefined" (or a bad sum as "NaN"); fail instead of drawing black text.
+// Live <text> would be drawn with a font from whoever opens the file, so there must be none.
+function check(name, svg) {
+  const bad = svg.match(/.{0,40}(\bundefined\b|\bNaN|<text\b).{0,20}/);
+  if (bad) throw new Error(`${name}: "${bad[1]}" in output near: ${bad[0]}`);
+  return svg;
+}
+const png = (svg, width) => new Resvg(svg, { fitTo: { mode: "width", value: width }, font: { loadSystemFonts: false } }).render().asPng();
+
 const outputs = {
-  "1-wordmark-light": wordmark(light, "light"),
-  "1-wordmark-dark": wordmark(dark, "dark"),
+  "1-wordmark-light": card(light, "light"),
+  "1-wordmark-dark": card(dark, "dark"),
   "2-chat-light": chat(light, "light"),
   "2-chat-dark": chat(dark, "dark"),
   "3-bridge": bridge(),
   "4-connector": connector(),
 };
 for (const [name, svg] of Object.entries(outputs)) {
-  // A missing token interpolates as "undefined" (or a bad sum as "NaN"); fail instead of drawing black text.
-  const bad = svg.match(/.{0,40}\b(undefined|NaN)\b.{0,20}/);
-  if (bad) throw new Error(`${name}: "${bad[1]}" in output near: ${bad[0]}`);
-  const svgPath = join(DIR, `${name}.svg`);
-  writeFileSync(svgPath, svg);
-  execFileSync("rsvg-convert", ["--zoom", "2", "--output", join(DIR, `${name}@2x.png`), svgPath]);
+  writeFileSync(join(DIR, `${name}.svg`), check(name, svg));
+  writeFileSync(join(DIR, `${name}@2x.png`), png(svg, 2 * W));
 }
-console.log(`wrote ${Object.keys(outputs).length} svg + png pairs to ${DIR}`);
+writeFileSync(join(DIR, "social-preview.png"), png(check("social-preview", social()), 1280));
+console.log(`wrote ${Object.keys(outputs).length} svg + png pairs and social-preview.png to ${DIR}`);

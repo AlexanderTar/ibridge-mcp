@@ -2,7 +2,8 @@
 
 //! A hosted router over a fake mail backend, and helpers to call it.
 
-use std::sync::Arc;
+use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use axum::Router;
@@ -20,6 +21,7 @@ use ibridge_server::{
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
+use tracing_subscriber::fmt::MakeWriter;
 
 use crate::limits::Guards;
 use crate::oauth::{Access, OAuthConfig, validated_by};
@@ -44,7 +46,12 @@ const OFF: CoreError = CoreError::Unsupported("fake");
 )]
 impl MailApi for FakeMail {
     async fn list_mailboxes(&self) -> Result<Vec<Mailbox>, CoreError> {
-        Ok(Vec::new())
+        Ok(vec![Mailbox {
+            path: MailboxPath::try_from("INBOX").expect("path"),
+            role: ibridge_core::MailboxRole::Inbox,
+            total: 1,
+            unread: 1,
+        }])
     }
 
     async fn search(&self, query: &MailSearch) -> Result<MailHitPage, CoreError> {
@@ -79,6 +86,7 @@ impl MailApi for FakeMail {
         _id: &MessageId,
         _part: &str,
         _offset: usize,
+        _read: ibridge_core::AttachmentRead,
     ) -> Result<MailPart, CoreError> {
         Err(OFF)
     }
@@ -268,6 +276,19 @@ pub(crate) fn tool_request(bearer: &str, name: &str, arguments: &Value) -> Reque
     )
 }
 
+/// A `completion/complete` request for the mailbox argument of a prompt, nothing typed yet.
+pub(crate) fn completion_request(bearer: &str) -> Request<Body> {
+    rpc_request(
+        bearer,
+        "completion/complete",
+        None,
+        json!({
+            "ref": {"type": "ref/prompt", "name": "summarize_recent_mail"},
+            "argument": {"name": "mailbox", "value": ""},
+        }),
+    )
+}
+
 /// One response, read to the end.
 #[derive(Debug)]
 pub(crate) struct Reply {
@@ -300,4 +321,37 @@ pub(crate) async fn call(
 ) -> (StatusCode, String) {
     let reply = send(app, tool_request(bearer, name, arguments)).await;
     (reply.status, reply.text)
+}
+
+/// Collects what a test's log subscriber writes.
+#[derive(Clone, Default)]
+pub(crate) struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Captured {
+    pub(crate) fn text(&self) -> String {
+        let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+impl io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl MakeWriter<'_> for Captured {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self::Writer {
+        self.clone()
+    }
 }

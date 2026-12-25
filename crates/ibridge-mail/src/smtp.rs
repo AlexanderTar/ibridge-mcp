@@ -2,14 +2,40 @@
 
 //! SMTP send. Login uses the full Apple ID. `MAIL FROM` may be a custom domain.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ibridge_auth::Credentials;
 use ibridge_core::CoreError;
 use lettre::address::{Address, Envelope};
-use lettre::transport::smtp::authentication::Credentials as SmtpCredentials;
-use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
+use lettre::transport::smtp::authentication::{Credentials as SmtpCredentials, Mechanism};
+use lettre::transport::smtp::client::{AsyncSmtpConnection, TlsParameters};
+use lettre::transport::smtp::commands::{Data, Mail, Rcpt};
+use lettre::transport::smtp::extension::{ClientId, Extension, MailBodyParameter, MailParameter};
+use lettre::transport::smtp::response::Severity;
 use tracing::Instrument;
+
+/// How long iCloud SMTP gets to accept a TCP connection. Short enough that the readable
+/// failure reaches a client before the client gives up on the call.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long one whole send may take, from the first connect to the server's answer.
+/// lettre's own timeout covers only the TCP connect, so a server that accepts the
+/// connection and then goes quiet would hold the call until the client gave up.
+/// Longer than [`CONNECT_TIMEOUT`], and short enough that the readable failure still
+/// reaches a client that waits a minute.
+const SEND_DEADLINE: Duration = Duration::from_secs(45);
+
+/// How long the goodbye after an accepted message may take. The message is already
+/// accepted, so this only bounds how long the call lingers on a server that stopped
+/// answering.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long saving the copy in Sent Messages may take after SMTP accepted the message. The
+/// copy is a courtesy: the message is already delivered, so a stalled IMAP append must not
+/// hold the call until the client gives up on a delivered send and sends it again. With the
+/// deadline and [`QUIT_TIMEOUT`] the whole send stays under 60 seconds.
+pub(crate) const SENT_APPEND_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// A message handed to SMTP.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +64,11 @@ pub struct SmtpClient {
     host: String,
     port: u16,
     starttls: bool,
+    /// Limit for the TCP connect. `None` in loopback tests, where a paused test clock
+    /// would make a real timeout fire at once.
+    connect_timeout: Option<Duration>,
+    /// Limit for the whole send. `None` in loopback tests, for the same reason.
+    deadline: Option<Duration>,
 }
 
 /// Where a send gets its password.
@@ -83,11 +114,18 @@ impl SmtpClient {
     /// iCloud SMTP on `smtp.mail.me.com:587` with STARTTLS required.
     #[must_use]
     pub fn icloud(credentials: Credentials) -> Self {
+        Self::secure(Login::Owned(credentials), "smtp.mail.me.com", 587)
+    }
+
+    /// A client that requires STARTTLS and gives the connect [`CONNECT_TIMEOUT`].
+    fn secure(credentials: Login, host: &str, port: u16) -> Self {
         Self {
-            credentials: Login::Owned(credentials),
-            host: "smtp.mail.me.com".to_owned(),
-            port: 587,
+            credentials,
+            host: host.to_owned(),
+            port,
             starttls: true,
+            connect_timeout: Some(CONNECT_TIMEOUT),
+            deadline: Some(SEND_DEADLINE),
         }
     }
 
@@ -98,12 +136,7 @@ impl SmtpClient {
     /// or with another account's, fails before anything leaves.
     #[must_use]
     pub fn icloud_per_call(apple_id: ibridge_core::AppleId) -> Self {
-        Self {
-            credentials: Login::PerCall(apple_id),
-            host: "smtp.mail.me.com".to_owned(),
-            port: 587,
-            starttls: true,
-        }
+        Self::secure(Login::PerCall(apple_id), "smtp.mail.me.com", 587)
     }
 
     /// Cleartext SMTP for a loopback test server.
@@ -129,7 +162,17 @@ impl SmtpClient {
             host,
             port,
             starttls: false,
+            connect_timeout: None,
+            deadline: None,
         })
+    }
+
+    /// Gives a loopback test client an overall send deadline.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn with_deadline(mut self, deadline: Duration) -> Self {
+        self.deadline = Some(deadline);
+        self
     }
 
     /// Cleartext per-call SMTP for a loopback test server. See [`Self::icloud_per_call`].
@@ -167,9 +210,13 @@ impl SmtpClient {
     ///
     /// Returns [`CoreError::Auth`] when the server rejects the password,
     /// [`CoreError::InvalidInput`] for an address the protocol cannot carry,
-    /// [`CoreError::Network`] when the connection fails, and
-    /// [`CoreError::Protocol`] for any other SMTP failure. Protocol text from
-    /// the server is not copied into the error.
+    /// [`CoreError::SendUnsupported`] when the server lacks an extension the message needs
+    /// (`SMTPUTF8`, `8BITMIME`), [`CoreError::SendNotSent`] for any other failure before the
+    /// message body went out (connect, greeting, STARTTLS, EHLO, a refused sender or recipient, the `DATA`
+    /// command) and for a refusal after it, and [`CoreError::SendUnconfirmed`] when the
+    /// connection failed after the body went out and before the server answered. A server
+    /// that goes quiet is cut off after [`SEND_DEADLINE`], with the same split.
+    /// Protocol text from the server is not copied into the error.
     pub async fn send(&self, mail: &OutgoingMail) -> Result<(), CoreError> {
         self.transmit(mail).await.map(|_| ())
     }
@@ -182,48 +229,171 @@ impl SmtpClient {
     pub(crate) async fn transmit(&self, mail: &OutgoingMail) -> Result<Vec<u8>, CoreError> {
         let message = build_message(mail)?;
         let envelope = build_envelope(mail)?;
-        let transport = self.transport()?;
+        let login = self.credentials.for_auth()?;
         let span = tracing::debug_span!(
             "smtp_send",
             host = %self.host,
             port = self.port,
             recipients = mail.to.len(),
         );
-        let sent = transport
-            .send_raw(&envelope, &message)
+        // Boxed: the open connection makes this future large, and callers embed it.
+        match Box::pin(self.deliver(&login, &envelope, &message))
             .instrument(span)
-            .await;
-        match sent {
+            .await
+        {
             // A send that finished got past `AUTH`.
-            Ok(_) => ibridge_auth::report_login(ibridge_auth::LoginVerdict::Accepted),
+            Ok(()) => ibridge_auth::report_login(ibridge_auth::LoginVerdict::Accepted),
             Err(error) => {
-                let mapped = map_smtp(&error);
                 // Only a refused password counts. A dropped connection or another
                 // refusal says nothing about it.
-                if matches!(mapped, CoreError::Auth) {
+                if matches!(error, CoreError::Auth) {
                     ibridge_auth::report_login(ibridge_auth::LoginVerdict::Rejected);
                 }
-                return Err(mapped);
+                return Err(error);
             }
         }
         Ok(message)
     }
 
-    fn transport(&self) -> Result<AsyncSmtpTransport<Tokio1Executor>, CoreError> {
-        let smtp_credentials = self.credentials.for_auth()?;
-        let builder = if self.starttls {
-            AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&self.host)
-                .map_err(|_| CoreError::Network)?
-                .port(self.port)
-                .credentials(smtp_credentials)
-        } else {
-            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(self.host.clone())
-                .port(self.port)
-                // A paused test clock makes lettre's 60s connect timeout fire at once.
-                .timeout(None)
-                .credentials(smtp_credentials)
+    /// Runs one SMTP session. The phase decides the error: nothing before the message
+    /// body is a [`CoreError::SendNotSent`], and a connection that fails or goes quiet
+    /// after the body is a [`CoreError::SendUnconfirmed`]. lettre's own `send_raw` hides
+    /// that boundary, and its timeout covers only the connect.
+    ///
+    /// The deadline ends at the server's answer to the body. `QUIT` comes after it, under
+    /// [`QUIT_TIMEOUT`], so a server that accepts the message and then stalls cannot turn
+    /// a confirmed send into an unconfirmed one.
+    async fn deliver(
+        &self,
+        login: &SmtpCredentials,
+        envelope: &Envelope,
+        message: &[u8],
+    ) -> Result<(), CoreError> {
+        let body_sent = AtomicBool::new(false);
+        let exchange = self.exchange(login, envelope, message, &body_sent);
+        let Some(deadline) = self.deadline else {
+            let mut connection = exchange.await?;
+            let _ = connection.quit().await;
+            return Ok(());
         };
-        Ok(builder.build())
+        // Dropping the exchange closes the socket. A server that took the body and then
+        // went quiet may still have the message, so only the phase says which error.
+        let mut connection = tokio::time::timeout(deadline, exchange)
+            .await
+            .unwrap_or_else(|_| {
+                Err(if body_sent.load(Ordering::Acquire) {
+                    CoreError::SendUnconfirmed
+                } else {
+                    CoreError::SendNotSent
+                })
+            })?;
+        // The server accepted the message; a failed or slow goodbye changes nothing.
+        let _ = tokio::time::timeout(QUIT_TIMEOUT, connection.quit()).await;
+        Ok(())
+    }
+
+    /// Everything up to the server's answer to the message body. Returns the open
+    /// connection once the server accepted the message.
+    async fn exchange(
+        &self,
+        login: &SmtpCredentials,
+        envelope: &Envelope,
+        message: &[u8],
+        body_sent: &AtomicBool,
+    ) -> Result<AsyncSmtpConnection, CoreError> {
+        let mut connection = self.open(login).await?;
+        match hand_over(&mut connection, envelope, message, body_sent).await {
+            Ok(()) => Ok(connection),
+            Err(error) => {
+                connection.abort().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Connects, upgrades to TLS when the client requires it, and signs in.
+    async fn open(&self, login: &SmtpCredentials) -> Result<AsyncSmtpConnection, CoreError> {
+        let hello = ClientId::default();
+        let mut connection = AsyncSmtpConnection::connect_tokio1(
+            (self.host.as_str(), self.port),
+            self.connect_timeout,
+            &hello,
+            None,
+            None,
+        )
+        .await
+        .map_err(|_| CoreError::SendNotSent)?;
+        if self.starttls {
+            if !connection.can_starttls() {
+                return Err(CoreError::SendNotSent);
+            }
+            let tls = TlsParameters::new(self.host.clone()).map_err(|_| CoreError::SendNotSent)?;
+            connection
+                .starttls(tls, &hello)
+                .await
+                .map_err(|_| CoreError::SendNotSent)?;
+        }
+        connection
+            .auth(&[Mechanism::Plain, Mechanism::Login], login)
+            .await
+            .map_err(|error| map_auth(&error))?;
+        Ok(connection)
+    }
+}
+
+/// `MAIL FROM`, `RCPT TO`, `DATA` and the message body, on a signed-in connection.
+async fn hand_over(
+    connection: &mut AsyncSmtpConnection,
+    envelope: &Envelope,
+    message: &[u8],
+    body_sent: &AtomicBool,
+) -> Result<(), CoreError> {
+    let not_sent = |_| CoreError::SendNotSent;
+    let mut options = Vec::new();
+    let addresses = envelope.from().into_iter().chain(envelope.to());
+    if addresses
+        .into_iter()
+        .any(|address| !AsRef::<str>::as_ref(address).is_ascii())
+    {
+        if !connection
+            .server_info()
+            .supports_feature(Extension::SmtpUtfEight)
+        {
+            return Err(CoreError::SendUnsupported);
+        }
+        options.push(MailParameter::SmtpUtfEight);
+    }
+    if !message.is_ascii() {
+        if !connection
+            .server_info()
+            .supports_feature(Extension::EightBitMime)
+        {
+            return Err(CoreError::SendUnsupported);
+        }
+        options.push(MailParameter::Body(MailBodyParameter::EightBitMime));
+    }
+    connection
+        .command(Mail::new(envelope.from().cloned(), options))
+        .await
+        .map_err(not_sent)?;
+    for recipient in envelope.to() {
+        connection
+            .command(Rcpt::new(recipient.clone(), Vec::new()))
+            .await
+            .map_err(not_sent)?;
+    }
+    let go_ahead = connection.command(Data).await.map_err(not_sent)?;
+    if go_ahead.code().severity != Severity::PositiveIntermediate {
+        return Err(CoreError::SendNotSent);
+    }
+    // From here the server holds the body. Only an answer says whether it kept it.
+    body_sent.store(true, Ordering::Release);
+    match connection.message(message).await {
+        Ok(reply) if reply.code().severity == Severity::PositiveCompletion => Ok(()),
+        // A 4xx or 5xx is the server saying it did not take the message.
+        Err(error) if error.is_permanent() || error.is_transient() => Err(CoreError::SendNotSent),
+        // An odd reply, or a connection that failed before any reply.
+        Ok(_) | Err(_) => Err(CoreError::SendUnconfirmed),
     }
 }
 
@@ -317,16 +487,14 @@ fn has_break(value: &str) -> bool {
     value.bytes().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
 }
 
-fn map_smtp(error: &lettre::transport::smtp::Error) -> CoreError {
+/// A failure while connecting or signing in. Only a refused password is `Auth`.
+fn map_auth(error: &lettre::transport::smtp::Error) -> CoreError {
     // `status` is only the three-digit code. The server text stays in `source`
     // and is not copied: it can echo the mailbox or, on a bad server, more.
     if matches!(error.status().map(u16::from), Some(535 | 534)) {
-        return CoreError::Auth;
-    }
-    if error.is_permanent() || error.is_transient() || error.is_client() || error.is_response() {
-        CoreError::Protocol("smtp command failed".to_owned())
+        CoreError::Auth
     } else {
-        CoreError::Network
+        CoreError::SendNotSent
     }
 }
 
@@ -360,6 +528,28 @@ pub(crate) mod tests {
         Reject,
     }
 
+    /// Where the capture server drops the connection or refuses, if anywhere.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Fault {
+        None,
+        /// Closes the connection after the `EHLO` reply, before `AUTH`.
+        DropAfterEhlo,
+        /// Reads the whole message, then closes without answering.
+        DropAfterData,
+        /// Reads the whole message, then answers 554.
+        RejectData,
+        /// Advertises neither `SMTPUTF8` nor `8BITMIME`.
+        AsciiOnly,
+        /// Accepts the connection and never sends the greeting.
+        NoGreeting,
+        /// Answers `AUTH`, then never answers `MAIL FROM`.
+        StallAfterAuth,
+        /// Reads the whole message, then never answers.
+        StallAfterData,
+        /// Answers 250 to the message, then never answers `QUIT`.
+        StallAfterAccept,
+    }
+
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     struct Seen {
         username: String,
@@ -367,6 +557,9 @@ pub(crate) mod tests {
         mail_from: String,
         rcpt: Vec<String>,
         data: String,
+        /// The server has reached the point where it holds the connection open and
+        /// says nothing.
+        stalled: bool,
     }
 
     pub(crate) struct SmtpCapture {
@@ -391,7 +584,15 @@ pub(crate) mod tests {
             Self::start_with(0, AuthReply::Reject).await
         }
 
+        pub(crate) async fn start_faulty(fault: Fault) -> Self {
+            Self::start_with_fault(0, AuthReply::Accept, fault).await
+        }
+
         async fn start_with(times: usize, auth: AuthReply) -> Self {
+            Self::start_with_fault(times, auth, Fault::None).await
+        }
+
+        async fn start_with_fault(times: usize, auth: AuthReply, fault: Fault) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
             let port = listener.local_addr().expect("local addr").port();
             let seen = Arc::new(Mutex::new(Seen::default()));
@@ -405,7 +606,7 @@ pub(crate) mod tests {
                     let slot = Arc::clone(&slot);
                     let fails_left = Arc::clone(&fails_left);
                     tokio::spawn(async move {
-                        let _ = serve(socket, slot, fails_left, auth).await;
+                        let _ = serve(socket, slot, fails_left, auth, fault).await;
                     });
                 }
             });
@@ -442,6 +643,22 @@ pub(crate) mod tests {
             self.seen.lock().expect("seen").rcpt.clone()
         }
 
+        /// Waits (in real time) until the server has stopped answering, so the client is
+        /// known to be waiting on it. A paused test clock must not start moving before
+        /// that: it advances whenever the runtime is idle, including while a reply is
+        /// still on its way over loopback.
+        pub(crate) async fn until_stalled(&self) {
+            let started = std::time::Instant::now();
+            while !self.seen.lock().expect("seen").stalled {
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "the fake server never reached its stall point"
+                );
+                tokio::task::yield_now().await;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
         pub(crate) fn username(&self) -> String {
             self.seen.lock().expect("seen").username.clone()
         }
@@ -462,6 +679,7 @@ pub(crate) mod tests {
         seen: Arc<Mutex<Seen>>,
         fails_left: Arc<AtomicUsize>,
         auth: AuthReply,
+        fault: Fault,
     ) -> std::io::Result<()> {
         let mut reader = BufReader::new(socket);
         let refuse = fails_left
@@ -473,6 +691,9 @@ pub(crate) mod tests {
             write_line(&mut reader, "550 refused\r\n").await?;
             return Ok(());
         }
+        if fault == Fault::NoGreeting {
+            return stall(reader, &seen).await;
+        }
         write_line(&mut reader, "220 localhost ESMTP\r\n").await?;
         let mut captured = Seen::default();
         loop {
@@ -480,11 +701,15 @@ pub(crate) mod tests {
                 break;
             };
             if starts_with_cmd(&line, "EHLO") || starts_with_cmd(&line, "HELO") {
-                write_line(
-                    &mut reader,
-                    "250-localhost\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n",
-                )
-                .await?;
+                let capabilities = if fault == Fault::AsciiOnly {
+                    "250-localhost\r\n250 AUTH PLAIN LOGIN\r\n"
+                } else {
+                    "250-localhost\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n"
+                };
+                write_line(&mut reader, capabilities).await?;
+                if fault == Fault::DropAfterEhlo {
+                    break;
+                }
             } else if let Some(initial) = strip_cmd(&line, "AUTH PLAIN") {
                 if initial.is_empty() {
                     write_line(&mut reader, "334 \r\n").await?;
@@ -508,6 +733,9 @@ pub(crate) mod tests {
                 captured.password = decode_utf8(&read_line(&mut reader).await?).unwrap_or_default();
                 write_auth_result(&mut reader, auth).await?;
             } else if let Some(rest) = strip_prefix_ignore(&line, "MAIL FROM:") {
+                if fault == Fault::StallAfterAuth {
+                    return stall(reader, &seen).await;
+                }
                 captured.mail_from = angle_addr(rest);
                 write_line(&mut reader, "250 ok\r\n").await?;
             } else if let Some(rest) = strip_prefix_ignore(&line, "RCPT TO:") {
@@ -517,8 +745,23 @@ pub(crate) mod tests {
                 write_line(&mut reader, "354 go\r\n").await?;
                 captured.data = read_data(&mut reader).await?;
                 *seen.lock().expect("seen") = captured.clone();
-                write_line(&mut reader, "250 queued\r\n").await?;
+                match fault {
+                    Fault::DropAfterData => break,
+                    Fault::StallAfterData => return stall(reader, &seen).await,
+                    Fault::RejectData => write_line(&mut reader, "554 rejected\r\n").await?,
+                    Fault::None
+                    | Fault::DropAfterEhlo
+                    | Fault::AsciiOnly
+                    | Fault::NoGreeting
+                    | Fault::StallAfterAuth
+                    | Fault::StallAfterAccept => {
+                        write_line(&mut reader, "250 queued\r\n").await?;
+                    }
+                }
             } else if starts_with_cmd(&line, "QUIT") {
+                if fault == Fault::StallAfterAccept {
+                    return stall(reader, &seen).await;
+                }
                 write_line(&mut reader, "221 bye\r\n").await?;
                 break;
             } else if starts_with_cmd(&line, "RSET") || starts_with_cmd(&line, "NOOP") {
@@ -528,6 +771,13 @@ pub(crate) mod tests {
             }
         }
         Ok(())
+    }
+
+    /// Holds the connection open and says nothing, until the test ends.
+    async fn stall(reader: BufReader<TcpStream>, seen: &Mutex<Seen>) -> std::io::Result<()> {
+        seen.lock().expect("seen").stalled = true;
+        let _held = reader;
+        std::future::pending().await
     }
 
     async fn write_auth_result(
@@ -903,5 +1153,189 @@ pub(crate) mod tests {
         outcome.expect("send");
         assert!(log.accepted(), "a send that got past AUTH is accepted");
         assert!(!log.rejected());
+    }
+
+    async fn send_failure(fault: Fault) -> ibridge_core::CoreError {
+        let capture = SmtpCapture::start_faulty(fault).await;
+        let client = SmtpClient::plain(credentials(), &capture.host, capture.port)
+            .expect("loopback host is allowed");
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            client.send(&sample("ada@icloud.com")),
+        )
+        .await
+        .expect("send timed out")
+        .expect_err("the server misbehaves")
+    }
+
+    /// TEST-NET-1 (RFC 5737) is never routed, so a connect to it hangs until the caller
+    /// gives up. The paused clock makes the twenty seconds cost no real time.
+    #[tokio::test(start_paused = true)]
+    async fn a_connect_that_never_completes_gives_up_after_twenty_seconds() {
+        let client = SmtpClient::secure(super::Login::Owned(credentials()), "192.0.2.1", 587);
+        let started = tokio::time::Instant::now();
+        let error = tokio::time::timeout(
+            Duration::from_secs(120),
+            client.send(&sample("ada@icloud.com")),
+        )
+        .await
+        .expect("the send never gave up on the connect")
+        .expect_err("nothing answers");
+        assert!(
+            matches!(error, ibridge_core::CoreError::SendNotSent),
+            "no connection means nothing was sent, got {error:?}"
+        );
+        let waited = started.elapsed();
+        if waited.is_zero() {
+            // An offline host refuses at once, so the timeout cannot be observed there.
+            eprintln!("no route to TEST-NET-1 on this host: the connect timeout was not exercised");
+            return;
+        }
+        assert!(
+            (Duration::from_secs(20)..Duration::from_secs(25)).contains(&waited),
+            "the readable failure must reach a client before it gives up on the call, waited {waited:?}"
+        );
+    }
+
+    /// A client with a ten second deadline against a server that stalls as `fault`.
+    /// The clock is paused once the server has stopped answering, so the deadline costs
+    /// no real time and cannot fire while the exchange is still moving. A client that
+    /// never gives up trips the two minute guard.
+    async fn stalled_send(fault: Fault) -> (ibridge_core::CoreError, Duration) {
+        let capture = SmtpCapture::start_faulty(fault).await;
+        let client = SmtpClient::plain(credentials(), &capture.host, capture.port)
+            .expect("loopback host is allowed")
+            .with_deadline(Duration::from_secs(10));
+        let started = tokio::time::Instant::now();
+        let mail = sample("ada@icloud.com");
+        let send = async {
+            tokio::time::timeout(Duration::from_secs(120), client.send(&mail))
+                .await
+                .expect("the send never gave up on a stalled server")
+                .expect_err("the server stalls")
+        };
+        let freeze = async {
+            capture.until_stalled().await;
+            tokio::time::pause();
+        };
+        let (error, ()) = tokio::join!(send, freeze);
+        (error, started.elapsed())
+    }
+
+    #[tokio::test]
+    async fn a_server_that_never_greets_is_not_sent_within_the_deadline() {
+        let (error, waited) = stalled_send(Fault::NoGreeting).await;
+        assert!(
+            matches!(error, ibridge_core::CoreError::SendNotSent),
+            "nothing was handed over, got {error:?}"
+        );
+        assert!(waited < Duration::from_secs(11), "waited {waited:?}");
+    }
+
+    #[tokio::test]
+    async fn a_stall_after_auth_is_not_sent_within_the_deadline() {
+        let (error, waited) = stalled_send(Fault::StallAfterAuth).await;
+        assert!(
+            matches!(error, ibridge_core::CoreError::SendNotSent),
+            "the body never went out, got {error:?}"
+        );
+        assert!(waited < Duration::from_secs(11), "waited {waited:?}");
+    }
+
+    #[tokio::test]
+    async fn a_stall_after_the_body_is_unconfirmed_within_the_deadline() {
+        let (error, waited) = stalled_send(Fault::StallAfterData).await;
+        assert!(
+            matches!(error, ibridge_core::CoreError::SendUnconfirmed),
+            "the server holds the body and has not answered, got {error:?}"
+        );
+        assert!(waited < Duration::from_secs(11), "waited {waited:?}");
+    }
+
+    #[tokio::test]
+    async fn a_stall_on_quit_after_the_server_accepted_the_message_is_a_confirmed_send() {
+        let capture = SmtpCapture::start_faulty(Fault::StallAfterAccept).await;
+        let client = SmtpClient::plain(credentials(), &capture.host, capture.port)
+            .expect("loopback host is allowed")
+            .with_deadline(Duration::from_secs(10));
+        let mail = sample("ada@icloud.com");
+        let started = tokio::time::Instant::now();
+        let send = async {
+            tokio::time::timeout(Duration::from_secs(120), client.send(&mail))
+                .await
+                .expect("the send never gave up on a stalled QUIT")
+        };
+        let freeze = async {
+            capture.until_stalled().await;
+            tokio::time::pause();
+        };
+        let (outcome, ()) = tokio::join!(send, freeze);
+        outcome.expect("the server answered 250 to the body, so the send is confirmed");
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the goodbye is cut off quickly"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_drop_after_the_message_body_is_unconfirmed() {
+        let error = send_failure(Fault::DropAfterData).await;
+        assert!(
+            matches!(error, ibridge_core::CoreError::SendUnconfirmed),
+            "the server read the message and went silent, got {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_drop_before_auth_is_not_sent() {
+        let error = send_failure(Fault::DropAfterEhlo).await;
+        assert!(
+            matches!(error, ibridge_core::CoreError::SendNotSent),
+            "the connection ended before the message was handed over, got {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_message_is_not_sent() {
+        let error = send_failure(Fault::RejectData).await;
+        assert!(
+            matches!(error, ibridge_core::CoreError::SendNotSent),
+            "a 554 after the body is a definite refusal, got {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_without_smtputf8_is_told_apart_from_a_retryable_failure() {
+        let capture = SmtpCapture::start_faulty(Fault::AsciiOnly).await;
+        let client = SmtpClient::plain(credentials(), &capture.host, capture.port)
+            .expect("loopback host is allowed");
+        let mut mail = sample("ada@icloud.com");
+        mail.to = vec!["jörg@example.com".to_owned()];
+        let error = client
+            .send(&mail)
+            .await
+            .expect_err("the server cannot take a non-ASCII address");
+        assert_eq!(
+            error.kind(),
+            "send_unsupported",
+            "trying again cannot help, so it is not the retryable not-sent class, got {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_not_sent() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        drop(listener);
+        let client =
+            SmtpClient::plain(credentials(), "127.0.0.1", port).expect("loopback host is allowed");
+        let error = client
+            .send(&sample("ada@icloud.com"))
+            .await
+            .expect_err("nothing listens on the port");
+        assert!(
+            matches!(error, ibridge_core::CoreError::SendNotSent),
+            "no connection means nothing was sent, got {error:?}"
+        );
     }
 }

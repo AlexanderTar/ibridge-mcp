@@ -2,14 +2,14 @@
 
 //! Searching and reading contacts. Matching happens here, not on the server.
 
-use ibridge_core::{Contact, ContactList, ContactQuery, CoreError, ETag, GroupRef, ResourcePath};
+use ibridge_core::{
+    Contact, ContactList, ContactQuery, CoreError, ETag, GroupRef, MAX_CONTACT_HITS, ResourcePath,
+};
 
 use crate::CardDavProvider;
 use crate::books::protocol;
 use crate::vcard::{self, Fields};
 
-/// Hits a search returns at most.
-const MAX_HITS: u32 = 100;
 /// Fewest digits in a query before it also matches phone numbers.
 const MIN_PHONE_DIGITS: usize = 3;
 
@@ -59,7 +59,7 @@ impl CardDavProvider {
             }
         }
         found.sort_by(|a, b| a.0.cmp(&b.0));
-        let limit = usize::try_from(query.limit.clamp(1, MAX_HITS)).unwrap_or(1);
+        let limit = usize::try_from(query.limit.clamp(1, MAX_CONTACT_HITS)).unwrap_or(1);
         Ok(ContactList {
             contacts: found.into_iter().take(limit).map(|(_, c)| c).collect(),
             warnings,
@@ -252,6 +252,18 @@ mod tests {
                 "the server must not be asked to filter: {body}"
             );
         }
+    }
+
+    // Completions ask for more than a tool page, to narrow one search as the user types.
+    #[tokio::test]
+    async fn a_search_returns_more_than_a_tool_page_when_asked() {
+        let (fake, provider) = setup().await;
+        for n in 0..101 {
+            let card = vcard(&format!("UID:pal-{n}\nFN:Pal {n}\nN:{n};Pal;;;"));
+            fake.put("card", &format!("pal{n}.vcf"), &card);
+        }
+        let found = provider.search(&query("pal", 5_000)).await.expect("search");
+        assert_eq!(found.contacts.len(), 101);
     }
 
     #[tokio::test]

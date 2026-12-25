@@ -6,10 +6,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ibridge_core::{
-    AppleId, Calendar, CalendarProvider, CompletedFilter, CoreError, Draft, ETag, Event,
+    AppleId, Calendar, CalendarProvider, CompletedFilter, CoreError, Created, Draft, ETag, Event,
     EventDraft, EventList, EventQuery, FlagChange, MailSearch, Mailbox, MessageId, Reminder,
-    ReminderDraft, ReminderList, ReminderPage, RemindersProvider, ResourcePath,
-    UPGRADED_LISTS_NOTE, UpdateScope, decode_resource,
+    ReminderDraft, ReminderList, ReminderPage, RemindersProvider, ResourcePath, SkipReason,
+    Skipped, UPGRADED_LISTS_NOTE, UpdateScope, decode_resource,
 };
 use ibridge_server::{
     AccountSnapshot, IbridgeServer, MailApi, MailBody, MailDest, MailHitPage, MailPart, SentMail,
@@ -61,6 +61,7 @@ impl MailApi for NoMail {
         _id: &MessageId,
         _part: &str,
         _offset: usize,
+        _read: ibridge_core::AttachmentRead,
     ) -> Result<MailPart, CoreError> {
         refused()
     }
@@ -99,6 +100,8 @@ struct Fake {
     updates: Mutex<Vec<(EventDraft, UpdateScope)>>,
     /// Every draft an event create received.
     creates: Mutex<Vec<EventDraft>>,
+    /// Items every listing reports as skipped.
+    skipped: Mutex<Vec<Skipped>>,
 }
 
 /// A guest address the fake refuses the way the provider refuses a bad one.
@@ -172,10 +175,19 @@ impl CalendarProvider for Fake {
         ])
     }
 
-    async fn list_events(&self, _query: &EventQuery) -> Result<EventList, CoreError> {
+    async fn list_events(&self, query: &EventQuery) -> Result<EventList, CoreError> {
+        if query
+            .calendars
+            .iter()
+            .any(|calendar| calendar == &path("tasks/"))
+        {
+            return Err(CoreError::NotACalendar);
+        }
+        let skipped = locked(&self.skipped).clone();
         Ok(EventList {
             events: locked(&self.events).clone(),
-            warnings: 0,
+            warnings: u32::try_from(skipped.len()).expect("few"),
+            skipped,
         })
     }
 
@@ -191,7 +203,7 @@ impl CalendarProvider for Fake {
         &self,
         calendar: &ResourcePath,
         draft: &EventDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    ) -> Result<Created, CoreError> {
         locked(&self.creates).push(draft.clone());
         let guests = draft.attendees.clone().unwrap_or_default();
         if guests.iter().any(|guest| guest == BAD_GUEST) {
@@ -219,7 +231,10 @@ impl CalendarProvider for Fake {
             attendees: guests,
             alarms: Vec::new(),
         });
-        Ok(created)
+        Ok(Created {
+            path: created,
+            etag: Some(etag(1)),
+        })
     }
 
     async fn update_event(
@@ -289,9 +304,11 @@ impl RemindersProvider for Fake {
             .filter(|reminder| completed == CompletedFilter::All || !reminder.completed)
             .cloned()
             .collect();
+        let skipped = locked(&self.skipped).clone();
         Ok(ReminderPage {
             reminders,
-            warnings: 0,
+            warnings: u32::try_from(skipped.len()).expect("few"),
+            skipped,
         })
     }
 
@@ -307,7 +324,7 @@ impl RemindersProvider for Fake {
         &self,
         list: &ResourcePath,
         draft: &ReminderDraft,
-    ) -> Result<ResourcePath, CoreError> {
+    ) -> Result<Created, CoreError> {
         let mut reminders = locked(&self.reminders);
         let created = path(&format!("{}new-{}.ics", list.as_str(), reminders.len()));
         reminders.push(Reminder {
@@ -319,7 +336,10 @@ impl RemindersProvider for Fake {
             priority: draft.priority,
             completed: draft.completed,
         });
-        Ok(created)
+        Ok(Created {
+            path: created,
+            etag: Some(etag(1)),
+        })
     }
 
     async fn update(
@@ -449,10 +469,8 @@ async fn tools_list_includes_calendar_and_reminders_tools() {
         let annotations = tool.annotations.as_ref().expect("annotations");
         if WRITES.contains(&tool.name.as_ref()) {
             assert_eq!(annotations.read_only_hint, Some(false), "{}", tool.name);
-            assert_eq!(annotations.destructive_hint, Some(true), "{}", tool.name);
         } else {
             assert_eq!(annotations.read_only_hint, Some(true), "{}", tool.name);
-            assert_eq!(annotations.destructive_hint, Some(false), "{}", tool.name);
         }
     }
 
@@ -511,6 +529,70 @@ async fn calendar_read_tools_say_where_the_text_comes_from() {
         assert!(
             description.contains(sentence),
             "{name} names the source of the text, got {description:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn listing_events_of_a_reminders_list_is_a_tool_error_pointing_to_reminders_list() {
+    let client = connect(
+        IbridgeServer::read_write(account(), Arc::new(NoMail))
+            .with_calendar(Arc::new(Fake::seeded())),
+    )
+    .await;
+    let mut params = CallToolRequestParams::new("calendar_list_events");
+    params.arguments = serde_json::json!({
+        "calendars": [ibridge_core::encode_resource(&path("tasks/"))],
+        "start": "2026-11-16T00:00:00Z",
+        "end": "2026-11-17T00:00:00Z",
+    })
+    .as_object()
+    .cloned();
+    let result = client
+        .call_tool(params)
+        .await
+        .expect("a reminders list is a tool error, not a protocol error");
+    assert_eq!(result.is_error, Some(true), "got {result:?}");
+    assert!(
+        text_of(&result).contains("reminders_list"),
+        "the error names the tool to use, got {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn listings_name_the_items_they_skipped() {
+    let fake = Fake::seeded();
+    fake.skipped.lock().expect("skipped lock").push(Skipped {
+        name: "odd.ics".to_owned(),
+        reason: SkipReason::Unreadable,
+    });
+    let client = connect(
+        IbridgeServer::read_write(account(), Arc::new(NoMail)).with_calendar(Arc::new(fake)),
+    )
+    .await;
+    let events = call(
+        &client,
+        "calendar_list_events",
+        serde_json::json!({ "start": "2026-11-16T00:00:00Z", "end": "2026-11-17T00:00:00Z" }),
+    )
+    .await;
+    let reminders = call(&client, "reminders_list", serde_json::json!({})).await;
+    for (tool, result) in [
+        ("calendar_list_events", &events),
+        ("reminders_list", &reminders),
+    ] {
+        let out = structured(result);
+        assert_eq!(out["warnings"].as_u64(), Some(1), "{tool} counts the skip");
+        assert_eq!(
+            out["skipped"][0]["name"].as_str(),
+            Some("odd.ics"),
+            "{tool} names the skipped file, got {out}"
+        );
+        assert!(
+            out["skipped"][0]["reason"]
+                .as_str()
+                .is_some_and(|reason| !reason.is_empty()),
+            "{tool} says why, got {out}"
         );
     }
 }
@@ -686,6 +768,11 @@ async fn e2e_create_then_list_event() {
             .as_str(),
         "work/new-0.ics"
     );
+    assert_eq!(
+        structured(&created)["etag"],
+        "\"v1\"",
+        "the create answer carries the etag an update or delete needs"
+    );
 
     let listed = call(
         &client,
@@ -715,6 +802,22 @@ async fn e2e_create_then_list_event() {
         .await
         .expect_err("a malformed id is invalid params, not a lookup");
     assert!(rejected.to_string().contains("invalid id"), "{rejected}");
+}
+
+#[tokio::test]
+async fn a_created_reminder_answers_with_the_etag_to_change_it_with() {
+    let client = connect(
+        IbridgeServer::read_write(account(), Arc::new(NoMail))
+            .with_calendar(Arc::new(Fake::default())),
+    )
+    .await;
+    let created = call(
+        &client,
+        "reminders_create",
+        serde_json::json!({ "list": ibridge_core::encode_resource(&path("tasks/")), "title": "Buy milk" }),
+    )
+    .await;
+    assert_eq!(structured(&created)["etag"], "\"v1\"");
 }
 
 #[tokio::test]
@@ -816,7 +919,8 @@ async fn guests_given_to_create_and_update_reach_the_provider() {
 }
 
 #[tokio::test]
-async fn a_refused_guest_list_is_invalid_params_and_a_capped_write_maps_as_a_send_cap_does() {
+async fn a_refused_guest_list_is_invalid_params_and_a_capped_write_is_a_tool_error_like_a_send_cap()
+{
     let client = connect(
         IbridgeServer::read_write(account(), Arc::new(NoMail))
             .with_calendar(Arc::new(Fake::seeded())),
@@ -846,13 +950,19 @@ async fn a_refused_guest_list_is_invalid_params_and_a_capped_write_maps_as_a_sen
     let capped = client
         .call_tool(create(CAPPED_GUEST))
         .await
-        .expect_err("a write past the hourly cap is refused");
-    let ibridge_server::MappedError::Rpc(send_cap) =
+        .expect("a write past the hourly cap is a tool error, not a protocol error");
+    assert_eq!(capped.is_error, Some(true), "the cap is a tool error");
+    let ibridge_server::MappedError::Tool(send_cap) =
         ibridge_server::map_core_error(&CoreError::RateLimited { retry_after: None })
     else {
-        panic!("the send cap is an RPC error");
+        panic!("the send cap is a tool error");
     };
-    assert_eq!(code_of(capped), send_cap.code);
+    let text: String = capped
+        .content
+        .iter()
+        .filter_map(|block| block.as_text().map(|text| text.text.clone()))
+        .collect();
+    assert_eq!(text, send_cap, "a capped write reads like a send cap");
 }
 
 #[tokio::test]

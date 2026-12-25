@@ -120,6 +120,27 @@ impl CalDavProvider {
     }
 }
 
+/// A `REPORT` row that is not a resource in the collection: the collection itself (its
+/// href ends in a slash) or a resource the server says is gone.
+///
+/// A row marked not found is neither listed nor counted as skipped, so a listing's `skipped`
+/// and `warnings` count only items that exist and could not be read.
+pub(crate) fn is_collection_row(entry: &Entry) -> bool {
+    entry.href.ends_with('/') || entry.not_found
+}
+
+/// The file name a skipped item is reported by: the last part of its href, decoded when
+/// it decodes.
+pub(crate) fn skipped_name(entry: &Entry) -> String {
+    let last = entry
+        .href
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
+    decode_path(last).unwrap_or_else(|| last.to_owned())
+}
+
 pub(crate) fn protocol() -> CoreError {
     CoreError::Protocol(String::new())
 }

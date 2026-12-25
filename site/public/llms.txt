@@ -6,7 +6,7 @@ iBridge is an independent, unofficial service. It is not affiliated with or endo
 
 ## Pages
 
-- [Home](https://ibridge.fyi/): what it connects, how to connect in four steps, pricing and FAQ
+- [Home](https://ibridge.fyi/): what it connects, example prompts, how to connect in four steps, pricing and FAQ
 - [Privacy policy](https://ibridge.fyi/privacy): what iBridge stores and for how long
 - [Terms of use](https://ibridge.fyi/terms): account, subscription and payment, fair use
 

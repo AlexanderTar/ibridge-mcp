@@ -23,8 +23,8 @@ COPY . .
 RUN cargo build --release --locked --features hosted -p ibridge \
     && mkdir /data-seed
 
-# The debug variant adds a busybox shell, so `railway ssh` and `docker exec` work
-# and `ibridge admin` can be run on the host. Pinned by the digest of its multi-arch
+# The debug variant adds a busybox shell, so `docker exec` works and `ibridge admin`
+# can be run on the host. (Render's SSH does not: see docs/deploy-render.md.) Pinned by the digest of its multi-arch
 # index (amd64 and arm64), so a rebuild never picks up a different base. To update:
 # `docker buildx imagetools inspect gcr.io/distroless/cc-debian12:debug-nonroot`,
 # copy the top-level Digest here, and rebuild.

@@ -113,6 +113,15 @@ const REQUIRED_COPY = [
   "Mail", "Search, read, sort and send email.",
   "Calendar", "See what's coming up and plan events.",
   "Contacts", "Look people up and keep details current.",
+  "Example prompts",
+  "Find the emails from my building manager about the boiler repair this month, and summarise them.",
+  "Open the latest invoice from Northwind Design and tell me the total and the due date.",
+  "Reply to the school's email about the museum trip and say Maya can go on Friday.",
+  "Email bookclub@example.com to ask who can host in March. Show me the draft first.",
+  "What's on my calendar next week, and when am I free on Thursday afternoon?",
+  "Book a kickoff on Monday at 2pm and invite jordan@example.com and priya@example.com.",
+  "What's Jordan Lee's mobile number, and which company does Jordan work for?",
+  "Change Priya Shah's work email to priya.shah@example.org.",
   "Connect in four steps",
   "Add the connector.", "In Claude, open Settings → Connectors, add a custom connector and paste the address.",
   "Sign in with Apple.", "Choose a plan.", "US$1.99/month or US$19.99/year.",
@@ -233,8 +242,9 @@ function checkPage() {
   }
 
   // Design tokens and components are the shipped ones, byte for byte.
-  for (const f of ["tokens.css", "components.css", "copy.js", "tick.svg"]) {
-    assert(read(join(PUBLIC, "assets", f)) === read(join(SITE, "design", f)) && read(join(SITE, "design", f)) !== "",
+  for (const f of ["tokens.css", "components.css", "copy.js", "tick.svg", "outfit.woff2", "OFL-Outfit.txt"]) {
+    const bytes = (p) => (existsSync(p) ? readFileSync(p) : Buffer.alloc(0));
+    assert(bytes(join(PUBLIC, "assets", f)).equals(bytes(join(SITE, "design", f))) && bytes(join(SITE, "design", f)).length > 0,
       `public/assets/${f} drifted from site/design/${f} (run node site/scripts/sync-design.mjs)`);
   }
 }
@@ -280,15 +290,19 @@ checkJsonLd();
 
 // ---------- Round 2: /privacy and /terms are pages of this site ----------
 // Text is the hosted iBridge instance's policy with billing and Sign in with Apple on (crates/ibridge-hosted/templates).
-const CONTACT = "taraymovich@gmail.com";
+// The operator, from the Companies House register (company 16803435), named in both pages and in every footer.
+const OPERATOR = "Endurance Intelligence Ltd";
+const COMPANY_LINE = "Endurance Intelligence Ltd, registered in England and Wales, company number 16803435. Registered office: 3rd Floor, 86-90 Paul Street, London, England, EC2A 4NE.";
+const CONTACT = { privacy: "privacy@ibridge.fyi", terms: "support@ibridge.fyi" };
 const LEGAL = {
   privacy: ["Privacy policy", "iBridge is unofficial and not affiliated with Apple", "What we store", "Revoke the password at Apple", "How long we keep things", "Who else is involved", "Your choices and contact",
     "If you sign in with Apple", "Your plan: your Stripe customer and subscription ids", "Google, through Firebase Authentication",
-    "Stripe is the seller of record", "end your subscription at Stripe", "We do not store the content of your mail, calendar or contacts", CONTACT],
+    "Stripe is the seller of record", "end your subscription at Stripe", "We do not store the content of your mail, calendar or contacts",
+    "Who we are", `${OPERATOR} is the data controller`, "Where your data is stored", "Requests from public authorities", "only where the law requires us to", "disclose only the minimum data needed to comply", "hosted by Render in the United States", "UK Extension to the EU–US Data Privacy Framework", "UK Addendum", "company number 16803435", CONTACT.privacy],
   terms: ["Terms of use", "iBridge is an unofficial service", "It is not affiliated with Apple or endorsed by Apple", "Your account and Apple's terms",
     "What you are responsible for", "Subscription and payment", "US$1.99/month or US$19.99/year", "renews automatically", "Cancelling",
     "end of the period you have paid for", "Stripe, which is the seller of record", "A failed payment", "Fair use", "No warranty",
-    "Suspension and deletion", "Changes and contact", CONTACT],
+    "Suspension and deletion", "Changes and contact", `iBridge is provided by ${OPERATOR}`, `agreement between you and ${OPERATOR}`, "company number 16803435", CONTACT.terms],
 };
 const LEGAL_BANNED = [/reminders?/i, /chatgpt/i, /sealed/i, /read-only/i, /read only/i, /unless you chose/i, /\{\{|\{%/, /operator of this service has not published/i,
   // User 2026-11-18: no risk or decryption sections, no domain names in the legal text.
@@ -305,11 +319,14 @@ function checkLegal() {
     for (const copy of required) assert(flat.includes(squash(copy)), `${name}: copy missing: "${copy}"`);
     assertCurly(name, html);
     for (const re of LEGAL_BANNED) assert(!re.test(text), `${name}: banned text present: ${re}`);
-    assert(!/\bibridge\b/.test(visibleText(html.replace(/<code\b[^>]*>[\s\S]*?<\/code>/gi, " "))), `${name}: lowercase 'ibridge' in visible text outside code`);
+    // Code and email addresses are identifiers, so they keep lowercase ibridge.
+    const proseOnly = html.replace(/<code\b[^>]*>[\s\S]*?<\/code>/gi, " ").replace(/<a\b[^>]*href="mailto:[^"]*"[^>]*>[^<]*<\/a>/gi, " ");
+    assert(!/\bibridge\b/.test(visibleText(proseOnly)), `${name}: lowercase 'ibridge' in visible text outside code and email addresses`);
     assert(new RegExp(`<title>[^<]*iBridge[^<]*</title>`).test(html), `${name}: title must name iBridge`);
     assert(/<h1\b/.test(html) && html.includes("assets/components.css") && html.includes("assets/tokens.css"), `${name}: needs an h1 and the design system styles`);
     assert(!/<style\b|\sstyle="/i.test(html), `${name}: no inline styles (the CSP allows only 'self')`);
-    assert(new RegExp(`href="mailto:${CONTACT}"`).test(html), `${name}: contact must be a mailto link`);
+    assert(html.includes(`href="mailto:${CONTACT[name]}"`), `${name}: contact must be a mailto link to ${CONTACT[name]}`);
+    for (const addr of html.match(/mailto:[^"]+/g) || []) assert(addr === `mailto:${CONTACT[name]}`, `${name}: every mailto link must go to ${CONTACT[name]}, not ${addr}`);
     assert(/<footer\b[\s\S]*href="\/privacy"[\s\S]*href="\/terms"/.test(html), `${name}: footer must link to /privacy and /terms`);
     const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
     for (const [tag, href] of [...html.matchAll(/<a\b[^>]*\bhref="([^"]*)"[^>]*>/g)].map((m) => [m[0], m[1]])) {
@@ -324,12 +341,23 @@ function checkLegal() {
 
 checkLegal();
 
+// Every page with a footer carries the company line: registered name, number and office.
+function checkCompanyLine() {
+  for (const name of ["index", "privacy", "terms"]) {
+    const footer = (read(join(PUBLIC, `${name}.html`)).match(/<footer\b[\s\S]*?<\/footer>/) || [""])[0];
+    assert(squash(visibleText(footer)).includes(squash(COMPANY_LINE)), `${name}: footer must carry the company line`);
+  }
+}
+
+checkCompanyLine();
+
 const metaContent = (html, attr, name) => (html.match(new RegExp(`<meta\\b[^>]*\\b${attr}="${name}"[^>]*\\bcontent="([^"]*)"`, "i")) || [])[1] ?? "";
 
 // ---------- GEO I1 unit 2: Open Graph tags and the effective date on /privacy and /terms ----------
 // Effective is the date of the last change to the legal text: a72dc5f (2026-11-18) dropped the risk sections and domain names;
-// later commits touched only the repo links and the meta CSP. Update both fields whenever the policy or terms wording changes.
-const EFFECTIVE = { iso: "2026-11-18", shown: "18 November 2026" };
+// later commits touched only the repo links and the meta CSP; 2026-12-04 named Endurance Intelligence Ltd as operator and its contacts.
+// Update both fields whenever the policy or terms wording changes.
+const EFFECTIVE = { iso: "2026-12-04", shown: "4 December 2026" };
 const LEGAL_META = {
   privacy: { title: "Privacy policy · iBridge", description: "How iBridge handles your data: what it stores, what it can and cannot see, and how to delete it." },
   terms: { title: "Terms of use · iBridge", description: "The terms for using iBridge: your account, subscription and payment, fair use and what iBridge does not promise." },
@@ -463,6 +491,43 @@ function checkIcons() {
 
 checkIcons();
 
+// ---------- Font coverage: a character Outfit lacks would silently render in a system font ----------
+// Covers every page that draws with the font: the site, the design pages and the server's templates.
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0", rarr: "→", larr: "←", middot: "·", hellip: "…",
+  mdash: "—", ndash: "–", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", times: "×", copy: "©", trade: "™", bull: "•", minus: "−", check: "✓" };
+async function checkFontCoverage() {
+  let fontkit;
+  try { fontkit = await import("fontkit"); } catch { return fail("fontkit is not installed (run: npm ci --prefix site)"); }
+  const file = join(SITE, "design", "outfit.woff2");
+  if (!existsSync(file)) return fail("site/design/outfit.woff2 is missing (see site/design/subset-outfit.py)");
+  const font = fontkit.create(readFileSync(file));
+  const root = join(SITE, "..");
+  const hosted = join(root, "crates", "ibridge-hosted");
+  const sources = [PUBLIC, join(SITE, "design"), join(hosted, "templates"), join(hosted, "assets")]
+    .flatMap(walk).filter((f) => /\.(html|css|js)$/.test(f));
+  assert(sources.some((f) => f.startsWith(join(hosted, "templates"))), "font coverage: no server templates found");
+  for (const source of sources) {
+    const name = relative(root, source);
+    let text = read(source).replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, "")
+      .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+      .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)));
+    if (source.endsWith(".html")) {
+      text = text.replace(/&([a-z][a-z0-9]*);/gi, (entity, id) => {
+        if (!(id in ENTITIES)) fail(`${name}: unknown entity ${entity}; add it to ENTITIES so its glyph is checked`);
+        return ENTITIES[id] ?? "";
+      });
+    }
+    // CSS draws characters from escapes too: content: "\2192" or content: '\2192'.
+    for (const [, , value] of text.matchAll(/content:\s*(["'])((?:(?!\1).)*)\1/g)) {
+      text += value.replace(/\\([0-9a-f]{1,6}) ?/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
+    }
+    const missing = new Set([...text].filter((c) => !/\s/.test(c) && !font.hasGlyphForCodePoint(c.codePointAt(0))));
+    for (const c of missing) fail(`${name}: Outfit has no glyph for "${c}" (U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}); change the character or add it to site/design/subset-outfit.py`);
+  }
+}
+
+await checkFontCoverage();
+
 // ---------- Unit 3: GitHub Pages hosting, 404, rendered checks ----------
 // GitHub Pages sends no custom headers, so the Content-Security-Policy travels in a <meta> tag on every page.
 // A meta CSP ignores frame-ancestors, report-uri and sandbox; those are left out.
@@ -508,7 +573,7 @@ function checkPagesConfig() {
 }
 
 const notFoundPage = () => read(join(PUBLIC, "404.html")) || "Not found";
-const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json", ".txt": "text/plain; charset=utf-8", ".xml": "application/xml" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".webmanifest": "application/manifest+json", ".txt": "text/plain; charset=utf-8", ".xml": "application/xml" };
 // Serves site/public the way GitHub Pages does: no custom headers, /privacy serves privacy.html, 404.html (status 404) for unknown paths.
 function serve() {
   const server = createServer((req, res) => {
@@ -575,6 +640,9 @@ async function checkRendered() {
           const result = await page.evaluate(() => axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] } }));
           for (const v of result.violations) fail(`${where}: axe ${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 100)}`);
           for (const v of await page.evaluate(() => window.__csp)) problems.push(`CSP violation: ${v}`);
+          // The page draws with the self-hosted font, not a fallback: the face was requested and loaded.
+          const loaded = await page.evaluate(async () => { await document.fonts.ready; return [...document.fonts].some((f) => f.family.includes("Outfit") && f.status === "loaded"); });
+          if (!loaded) problems.push("the Outfit web font did not load");
           if (label === "home") {
             // The "Listed on" label reads as a caption: the tertiary text colour, not the link colour of the three links after it.
             const colours = await page.evaluate(() => {

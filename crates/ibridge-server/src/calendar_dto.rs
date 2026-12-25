@@ -195,12 +195,23 @@ pub(crate) struct EventOut {
     pub(crate) alarms: Vec<String>,
 }
 
+/// One item a listing left out.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct SkippedOut {
+    /// The item's file name on the server.
+    pub(crate) name: String,
+    /// Why it was left out.
+    pub(crate) reason: String,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct EventListOut {
     pub(crate) events: Vec<EventOut>,
     pub(crate) next_cursor: Option<String>,
     /// Items that could not be read and were skipped.
     pub(crate) warnings: u32,
+    /// The skipped items by file name and reason, up to 20; `warnings` counts all.
+    pub(crate) skipped: Vec<SkippedOut>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -248,4 +259,6 @@ pub(crate) struct RemindersOut {
     pub(crate) next_cursor: Option<String>,
     /// Items that could not be read and were skipped.
     pub(crate) warnings: u32,
+    /// The skipped items by file name and reason, up to 20; `warnings` counts all.
+    pub(crate) skipped: Vec<SkippedOut>,
 }

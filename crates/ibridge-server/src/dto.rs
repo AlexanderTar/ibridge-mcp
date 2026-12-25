@@ -12,10 +12,13 @@ fn default_page_limit() -> u32 {
 /// Arguments for `mail_search`.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct SearchParams {
-    /// Mailbox path. Omit to use `role` or the inbox.
+    /// Mailbox path from `mail_list_mailboxes`. A name that differs only in case, or a common
+    /// nickname such as Sent, Trash or Spam, is matched to the right mailbox; a name that
+    /// matches none is an error that lists the real paths. Prefer `role`. Omit both to use
+    /// the inbox.
     #[serde(default)]
     pub mailbox: Option<String>,
-    /// Well-known role: inbox, sent, drafts, trash, junk, archive, notes.
+    /// Well-known role, in any case: inbox, sent, drafts, trash, junk, archive, notes.
     #[serde(default)]
     pub role: Option<String>,
     /// From header contains this text.
@@ -30,10 +33,12 @@ pub struct SearchParams {
     /// Body or subject contains this text.
     #[serde(default)]
     pub text: Option<String>,
-    /// Messages on or after this date.
+    /// Messages on or after this date: `YYYY-MM-DD`, or an RFC 3339 timestamp such as
+    /// `2026-11-01T00:00:00Z`, whose date is used as written.
     #[serde(default)]
     pub since: Option<String>,
-    /// Messages before this date.
+    /// Messages before this date: `YYYY-MM-DD`, or an RFC 3339 timestamp such as
+    /// `2026-11-01T00:00:00Z`, whose date is used as written.
     #[serde(default)]
     pub before: Option<String>,
     /// When set, only unseen messages.
@@ -108,9 +113,29 @@ pub struct GetAttachmentParams {
     pub id: String,
     /// Part identifier from `mail_get_message`.
     pub part: String,
-    /// Unicode scalar offset into a text part. Omitted means the start.
+    /// Where to start. For a text part, a Unicode scalar offset; for a binary
+    /// part, a byte offset. Omitted means the start. Pass the previous
+    /// `next_offset` to read the next page.
     #[serde(default)]
     pub offset: u64,
+    /// How a binary page comes back. `auto` (the default) puts the base64 in the text
+    /// content, which is what a model reads, and leaves it out of `structuredContent`.
+    /// `bytes` puts it in `structuredContent.bytes_base64` only, for a program that
+    /// reads that field.
+    #[serde(default)]
+    pub form: AttachmentForm,
+}
+
+/// Where the bytes of a binary attachment page go in the tool result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum AttachmentForm {
+    /// In the text content, once.
+    #[default]
+    Auto,
+    /// In `structuredContent.bytes_base64`, once.
+    Bytes,
 }
 
 /// Arguments for `mail_save_attachment`.
@@ -127,10 +152,13 @@ pub struct SaveAttachmentParams {
 pub struct MoveParams {
     /// Opaque message id.
     pub id: String,
-    /// Mailbox path. Set this or `role`, not both.
+    /// Mailbox path from `mail_list_mailboxes`. A name that differs only in case, or a common
+    /// nickname such as Sent, Trash or Spam, is matched to the right mailbox; a name that
+    /// matches none is an error that lists the real paths. Set this or `role`, not both.
     #[serde(default)]
     pub mailbox: Option<String>,
-    /// Role: inbox, archive, trash, junk, sent, drafts, or notes.
+    /// Role, in any case: inbox, archive, trash, junk, sent, drafts, or notes. Prefer it to a
+    /// mailbox path.
     #[serde(default)]
     pub role: Option<String>,
 }
@@ -221,10 +249,22 @@ pub(crate) enum UnsubscribeMethodOut {
 pub(crate) struct AttachmentOut {
     pub(crate) content_type: String,
     pub(crate) name: String,
+    /// The whole attachment's size in decoded bytes, not this page's.
     pub(crate) size: u64,
     pub(crate) text: Option<String>,
+    /// One page of a binary part: up to 16,384 decoded bytes, base64 encoded.
+    /// Join the decoded pages in order to rebuild the file.
     pub(crate) bytes_base64: Option<String>,
+    /// The `offset` of the next page, or null on the last page.
     pub(crate) next_offset: Option<u64>,
+    /// Hosted server only: a one-time `https` link that sends the whole file in one request,
+    /// given with the first page of a file over 1 MiB. Anyone who holds the link can download
+    /// the file once until it expires, so keep it out of anything you share.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) download_url: Option<String>,
+    /// How long `download_url` works, in seconds from now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) download_expires_in_seconds: Option<u64>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

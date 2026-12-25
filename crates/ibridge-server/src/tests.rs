@@ -3,14 +3,19 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ibridge_core::{AppleId, CoreError, Draft, FlagChange, MailSearch, Mailbox, MessageId};
+use ibridge_core::{
+    AppleId, CoreError, Draft, FlagChange, MailSearch, Mailbox, MailboxPath, MessageId, Uid,
+    UidValidity, UnsubscribeMethod, encode,
+};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::Tool;
 
 use crate::account::{AccountSnapshot, ServiceStatus};
+use crate::calendar_tools::NoCalendar;
+use crate::contacts_tools::NoContacts;
 use crate::dto::{SearchParams, SendParams, UnsubscribeParams};
 use crate::handler::IbridgeServer;
-use crate::mail_api::{MailApi, MailBody, MailDest, MailHitPage, MailPart, SentMail};
+use crate::mail_api::{MailApi, MailBody, MailDest, MailHitPage, MailPart, SentMail, Unsubscribed};
 
 const READS: &[&str] = &[
     "account_status",
@@ -59,6 +64,12 @@ fn unsupported<T>() -> Result<T, CoreError> {
 
 macro_rules! idle_mail {
     () => {
+        idle_mail!(@rest);
+        async fn send(&self, _draft: &Draft) -> Result<SentMail, CoreError> {
+            unsupported()
+        }
+    };
+    (@rest) => {
         async fn list_mailboxes(&self) -> Result<Vec<Mailbox>, CoreError> {
             unsupported()
         }
@@ -74,13 +85,11 @@ macro_rules! idle_mail {
             _id: &MessageId,
             _part: &str,
             _offset: usize,
+            _read: ibridge_core::AttachmentRead,
         ) -> Result<MailPart, CoreError> {
             unsupported()
         }
         async fn create_draft(&self, _draft: &Draft) -> Result<MessageId, CoreError> {
-            unsupported()
-        }
-        async fn send(&self, _draft: &Draft) -> Result<SentMail, CoreError> {
             unsupported()
         }
         async fn move_message(
@@ -176,66 +185,99 @@ fn tools_list_snapshot() {
 }
 
 #[test]
-fn every_mail_tool_has_a_title() {
+fn calendar_tools_list_snapshot() {
+    let tools: Vec<Tool> = IbridgeServer::read_write(account(), Arc::new(Idle))
+        .with_calendar(Arc::new(NoCalendar))
+        .tools()
+        .into_iter()
+        .filter(|tool| tool.name.starts_with("calendar_") || tool.name.starts_with("reminders_"))
+        .collect();
+    for name in ["calendar_list_events", "reminders_list"] {
+        let output = require(&tools, name)
+            .output_schema
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name} has no output schema"));
+        assert!(
+            output
+                .get("properties")
+                .and_then(|properties| properties.get("skipped"))
+                .is_some(),
+            "{name} reports the items it skipped"
+        );
+    }
+    insta::assert_json_snapshot!(tools);
+}
+
+/// The published hints of every tool: `[readOnly, destructive, idempotent, openWorld]`.
+///
+/// Idempotent means calling again with the same arguments has no further effect. An update or
+/// delete needs an `etag` that the first call used up, and a move or flag change leaves nothing
+/// to redo; a create or a send makes a second thing.
+const HINTS: &[(&str, [bool; 4])] = &[
+    ("account_status", [true, false, true, false]),
+    ("calendar_create_event", [false, true, false, true]),
+    ("calendar_delete_event", [false, true, true, true]),
+    ("calendar_get_event", [true, false, true, true]),
+    ("calendar_list_calendars", [true, false, true, true]),
+    ("calendar_list_events", [true, false, true, true]),
+    ("calendar_update_event", [false, true, true, true]),
+    ("contacts_create", [false, false, false, true]),
+    ("contacts_delete", [false, true, true, true]),
+    ("contacts_get", [true, false, true, true]),
+    ("contacts_search", [true, false, true, true]),
+    ("contacts_set_group_membership", [false, true, true, true]),
+    ("contacts_update", [false, true, true, true]),
+    ("mail_create_draft", [false, false, false, true]),
+    ("mail_get_attachment", [true, false, true, true]),
+    ("mail_get_message", [true, false, true, true]),
+    ("mail_list_mailboxes", [true, false, true, true]),
+    ("mail_move", [false, true, true, true]),
+    ("mail_save_attachment", [false, false, false, true]),
+    ("mail_search", [true, false, true, true]),
+    ("mail_send", [false, true, false, true]),
+    ("mail_set_flags", [false, true, true, true]),
+    ("mail_unsubscribe", [false, true, false, true]),
+    ("reminders_create", [false, false, false, true]),
+    ("reminders_delete", [false, true, true, true]),
+    ("reminders_list", [true, false, true, true]),
+    ("reminders_list_lists", [true, false, true, true]),
+    ("reminders_update", [false, true, true, true]),
+];
+
+#[test]
+fn every_tool_publishes_a_title_and_its_hints() {
     let tools = IbridgeServer::read_write(account(), Arc::new(Idle))
+        .with_calendar(Arc::new(NoCalendar))
+        .with_contacts(Arc::new(NoContacts))
         .with_downloads(std::path::PathBuf::from("downloads"))
         .tools();
-    assert!(
-        tools.iter().any(|tool| tool.name == "mail_save_attachment"),
-        "the download tool is part of this check"
-    );
+    let published: Vec<(&str, [Option<bool>; 4])> = tools
+        .iter()
+        .map(|tool| {
+            let hints = tool.annotations.clone().unwrap_or_default();
+            (
+                tool.name.as_ref(),
+                [
+                    hints.read_only_hint,
+                    hints.destructive_hint,
+                    hints.idempotent_hint,
+                    hints.open_world_hint,
+                ],
+            )
+        })
+        .collect();
+    let expected: Vec<(&str, [Option<bool>; 4])> = HINTS
+        .iter()
+        .map(|(name, hints)| (*name, hints.map(Some)))
+        .collect();
+    assert_eq!(published, expected);
     for tool in &tools {
         assert!(
-            tool.title.as_ref().is_some_and(|text| !text.is_empty()),
+            tool.title.as_ref().is_some_and(|title| !title.is_empty()),
             "{} has no title",
             tool.name
         );
     }
-}
-
-#[test]
-fn every_write_tool_is_destructive() {
-    let tools = IbridgeServer::read_write(account(), Arc::new(Idle)).tools();
-    for name in WRITES {
-        let annotations = require(&tools, name)
-            .annotations
-            .as_ref()
-            .unwrap_or_else(|| panic!("{name} has no annotations"));
-        assert_eq!(annotations.read_only_hint, Some(false), "{name}");
-        assert_eq!(annotations.destructive_hint, Some(true), "{name}");
-    }
-    let unsubscribe = require(&tools, "mail_unsubscribe")
-        .annotations
-        .as_ref()
-        .expect("mail_unsubscribe annotations");
-    assert_eq!(
-        unsubscribe.idempotent_hint,
-        Some(false),
-        "a second unsubscribe sends a second email"
-    );
-    assert_eq!(unsubscribe.open_world_hint, Some(true));
-    let flags = require(&tools, "mail_set_flags")
-        .annotations
-        .as_ref()
-        .expect("mail_set_flags annotations");
-    assert_eq!(flags.idempotent_hint, Some(true));
-    for name in READS {
-        let annotations = require(&tools, name)
-            .annotations
-            .as_ref()
-            .unwrap_or_else(|| panic!("{name} has no annotations"));
-        assert_eq!(annotations.read_only_hint, Some(true), "{name}");
-        assert_eq!(
-            annotations.destructive_hint,
-            Some(false),
-            "{name} must set destructive_hint false, not leave the default"
-        );
-    }
-    let status = require(&tools, "account_status")
-        .annotations
-        .as_ref()
-        .expect("account_status annotations");
-    assert_eq!(status.open_world_hint, Some(false));
 }
 
 #[tokio::test]
@@ -332,4 +374,125 @@ async fn per_account_semaphore_caps_4() {
         task.await.expect("search task").expect("search result");
     }
     assert_eq!(peak, 4, "a fifth call ran beside the first four");
+}
+
+/// A backend whose send, unsubscribe and search fail with one error.
+struct Failing(CoreError);
+
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the failing backend returns without waiting"
+)]
+impl MailApi for Failing {
+    idle_mail!(@rest);
+
+    async fn search(&self, _query: &MailSearch) -> Result<MailHitPage, CoreError> {
+        Err(self.0.clone())
+    }
+
+    async fn send(&self, _draft: &Draft) -> Result<SentMail, CoreError> {
+        Err(self.0.clone())
+    }
+
+    async fn unsubscribe(
+        &self,
+        _id: &MessageId,
+        _method: Option<UnsubscribeMethod>,
+    ) -> Result<Unsubscribed, CoreError> {
+        Err(self.0.clone())
+    }
+}
+
+fn failing_server(error: CoreError) -> IbridgeServer<Failing> {
+    IbridgeServer::read_write(account(), Arc::new(Failing(error)))
+}
+
+fn send_params() -> SendParams {
+    SendParams {
+        to: vec!["bob@example.com".to_owned()],
+        subject: "Picnic".to_owned(),
+        body: "Bring napkins.".to_owned(),
+        ..SendParams::default()
+    }
+}
+
+fn unsubscribe_params() -> UnsubscribeParams {
+    let id = MessageId {
+        mailbox: MailboxPath::try_from("INBOX").expect("mailbox"),
+        validity: UidValidity::try_from(7).expect("validity"),
+        uid: Uid::try_from(9).expect("uid"),
+    };
+    UnsubscribeParams {
+        id: encode(&id),
+        ..UnsubscribeParams::default()
+    }
+}
+
+fn tool_error_text(result: Result<rmcp::model::CallToolResult, rmcp::model::ErrorData>) -> String {
+    let result = result.expect("a tool error, not a protocol error");
+    assert_eq!(result.is_error, Some(true), "the result is a tool error");
+    result
+        .content
+        .iter()
+        .filter_map(|block| block.as_text().map(|text| text.text.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_failed_send_reaches_the_model_as_a_readable_tool_error() {
+    let not_sent = failing_server(CoreError::SendNotSent)
+        .mail_send(Parameters(send_params()))
+        .await;
+    let not_sent = tool_error_text(not_sent);
+    let unconfirmed = failing_server(CoreError::SendUnconfirmed)
+        .mail_send(Parameters(send_params()))
+        .await;
+    let unconfirmed = tool_error_text(unconfirmed);
+    assert_ne!(not_sent, unconfirmed, "the two failures read differently");
+}
+
+#[tokio::test]
+async fn a_failed_unsubscribe_email_reaches_the_model_as_a_readable_tool_error() {
+    let not_sent = failing_server(CoreError::SendNotSent)
+        .mail_unsubscribe(Parameters(unsubscribe_params()))
+        .await;
+    let not_sent = tool_error_text(not_sent);
+    let unconfirmed = failing_server(CoreError::SendUnconfirmed)
+        .mail_unsubscribe(Parameters(unsubscribe_params()))
+        .await;
+    let unconfirmed = tool_error_text(unconfirmed);
+    assert_ne!(not_sent, unconfirmed);
+}
+
+#[tokio::test]
+async fn a_rate_limit_from_any_tool_is_a_tool_error_with_the_wait() {
+    let limited = CoreError::RateLimited {
+        retry_after: Some(std::time::Duration::from_mins(42)),
+    };
+    let from_send = failing_server(limited.clone())
+        .mail_send(Parameters(send_params()))
+        .await;
+    assert!(tool_error_text(from_send).contains("42"), "send");
+    let from_unsubscribe = failing_server(limited.clone())
+        .mail_unsubscribe(Parameters(unsubscribe_params()))
+        .await;
+    assert!(
+        tool_error_text(from_unsubscribe).contains("42"),
+        "unsubscribe"
+    );
+    let from_search = failing_server(limited)
+        .mail_search(Parameters(SearchParams::default()))
+        .await;
+    assert!(tool_error_text(from_search).contains("42"), "search");
+}
+
+#[tokio::test]
+async fn a_network_failure_in_a_read_tool_is_a_readable_tool_error() {
+    let lost = failing_server(CoreError::Network)
+        .mail_search(Parameters(SearchParams::default()))
+        .await;
+    assert!(
+        !tool_error_text(lost).is_empty(),
+        "a read that lost its connection tells the model so, and is no internal error"
+    );
 }

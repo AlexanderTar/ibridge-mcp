@@ -335,6 +335,12 @@ where
         })
     }
 
+    /// Logs a Sent copy that was not confirmed, under the account's log reference.
+    fn log_sent_copy(&self, tool: &'static str, sent: &SentMail) {
+        CallContext::new(&self.account.apple_id, self.log_ref.as_deref(), None, None)
+            .sent_copy_unconfirmed(tool, &sent.copy);
+    }
+
     /// Logs a completion whose names iCloud did not give. `prompt` and `argument` are this
     /// server's own names, never the caller's text.
     pub(crate) fn log_completion_failure(
@@ -738,7 +744,9 @@ where
         self.reject_write()?;
         let draft = draft_from(&params)?;
         let _permit = self.permit().await?;
-        let out = send_out(try_mail!(self.mail.send(&draft).await));
+        let sent = try_mail!(self.mail.send(&draft).await);
+        self.log_sent_copy("mail_send", &sent);
+        let out = send_out(sent);
         let summary = out.warning.clone().unwrap_or_else(|| "sent".to_owned());
         respond(&out, summary)
     }
@@ -776,6 +784,7 @@ where
         });
         match try_mail!(self.mail.unsubscribe(&id, method).await) {
             Unsubscribed::Emailed(sent) => {
+                self.log_sent_copy("mail_unsubscribe", &sent);
                 let out = send_out(sent);
                 let summary = out
                     .warning

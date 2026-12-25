@@ -144,9 +144,8 @@ impl<C: Connect> MailSession<C> {
     /// Sends `draft` and appends the same MIME to Sent Messages.
     ///
     /// SMTP acceptance is success. A copy that is not confirmed within
-    /// [`SENT_APPEND_TIMEOUT`] is logged and returned in [`SendOutcome::copy`], not as an
-    /// error, so a retry does not send the message again. The connection that stalled is
-    /// dropped.
+    /// [`SENT_APPEND_TIMEOUT`] is returned in [`SendOutcome::copy`], not as an error, so a
+    /// retry does not send the message again. The connection that stalled is dropped.
     ///
     /// # Errors
     ///
@@ -173,13 +172,6 @@ impl<C: Connect> MailSession<C> {
             }
         };
         let copy = self.imap.save_sent(&sent.bytes, SENT_APPEND_TIMEOUT).await;
-        if let Some(failure) = copy.failure() {
-            tracing::warn!(
-                step = failure.step.name(),
-                kind = failure.kind,
-                "the sent message was not confirmed in Sent Messages"
-            );
-        }
         Ok(SendOutcome {
             message_id: sent.message_id,
             copy,
@@ -193,8 +185,8 @@ impl<C: Connect> MailSession<C> {
     /// [`UnsubscribeOutcome::MethodNotOffered`]. It never carries an address or link: the
     /// address, subject and body come from the message's own `List-Unsubscribe` header
     /// and from nowhere else. A mailto is sent like any message: it counts against the send
-    /// caps, goes out from the account's address, and a copy is saved to Sent Messages (a
-    /// failed copy is logged, as for [`MailSession::send`]). When the message offers
+    /// caps, goes out from the account's address, and a copy is saved to Sent Messages (the
+    /// outcome says what became of it, as for [`MailSession::send`]). When the message offers
     /// RFC 8058 one-click, that wins: an `https` POST with no credentials, and a failure
     /// is reported, never retried by mail. A message that offers only web links returns
     /// them and sends nothing.

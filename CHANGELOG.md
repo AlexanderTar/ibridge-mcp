@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- ibridge.fyi says it is an iCloud MCP server in its title and heading, lists the facts (tools, protocols, sign-in, read-only mode, install) and answers more questions in its FAQ, which the README repeats.
+
 ### Removed
 
 - The Muse connector verification route, `/.well-known/muse-challenge/<token>`, and the `IBRIDGE_MUSE_CHALLENGE` setting. The path now answers 404 like any other unknown path, and the server no longer reads or checks that variable.

@@ -134,7 +134,7 @@ An app-specific password from your Apple Account, never your main one.
 iBridge never uses your Apple ID password. You give it an app-specific password, which you can revoke at account.apple.com. It stores that password encrypted with AES-256-GCM, under a key that exists only in the token your assistant holds, so a copy of its database can't reveal it. The limit: the server sees the password while you sign in and while a request runs, so connect only to a server whose operator you trust, or run iBridge yourself. Read the [security model](docs/security-model.md).
 
 **What can iBridge see in my iCloud?**
-While a request runs, iBridge reads the mail, events and contacts that request asks for and passes them to your assistant as plain text. It doesn't store mail, calendars or contacts, and it sends no analytics. It contacts only iCloud, plus Apple, Google and Stripe for sign-in and billing, and a sender's own address when you unsubscribe with one click.
+While a request runs, iBridge reads the mail, events and contacts that request asks for and passes them to your assistant, along with any attachment you ask for. It doesn't store mail, calendars or contacts, and it sends no analytics. It contacts only iCloud; Apple, Google and Stripe for sign-in and billing; the web address a connecting app gives to identify itself; and a sender's own address when you unsubscribe with one click.
 
 Text in mail, events and contacts arrives with hidden characters and hidden HTML removed, but a model can still be misled by visible text. In read-only mode every tool that changes anything is hidden and rejected.
 

@@ -67,7 +67,7 @@ const resolvesLocally = (href) => {
   return path === "" || existsSync(join(PUBLIC, path)) || existsSync(join(PUBLIC, `${path}.html`));
 };
 // GEO I2: the title and the h1 say what iBridge is, and the definition sentence leads the page.
-const HOME_TITLE = "iBridge · iCloud MCP server for your AI assistant";
+const HOME_TITLE = "iBridge · iCloud MCP server and connector for Claude";
 const H1 = "An iCloud MCP server for your AI assistant.";
 const DEFINITION = "iBridge is an open-source MCP server for iCloud Mail, Calendar and Contacts.";
 // Facts from README.md (tools, protocols, app-specific password, read-only mode, cargo install). Each row is pinned by its label and text.
@@ -92,7 +92,7 @@ const FAQ = [
     "iBridge never uses your Apple ID password. You give it an app-specific password, which you can revoke at account.apple.com. It stores that password encrypted with AES-256-GCM, under a key that exists only in the token your assistant holds, so a copy of its database can't reveal it. The limit: the server sees the password while you sign in and while a request runs, so connect only to a server whose operator you trust, or run iBridge yourself.",
     "Read the security model."], [SECURITY_MODEL]],
   ["What can iBridge see in my iCloud?", [
-    "While a request runs, iBridge reads the mail, events and contacts that request asks for and passes them to your assistant as plain text. It doesn't store mail, calendars or contacts, and it sends no analytics. It contacts only iCloud, plus Apple, Google and Stripe for sign-in and billing, and a sender's own address when you unsubscribe with one click.",
+    "While a request runs, iBridge reads the mail, events and contacts that request asks for and passes them to your assistant, along with any attachment you ask for. It doesn't store mail, calendars or contacts, and it sends no analytics. It contacts only iCloud; Apple, Google and Stripe for sign-in and billing; the web address a connecting app gives to identify itself; and a sender's own address when you unsubscribe with one click.",
     "Text in mail, events and contacts arrives with hidden characters and hidden HTML removed, but a model can still be misled by visible text. In read-only mode every tool that changes anything is hidden and rejected."], []],
   ["How much does it cost?", ["US$1.99/month or US$19.99/year. Running it yourself is free."], []],
   ["How do I cancel?", ["Open your account page and choose Manage billing. A cancellation takes effect at the end of the period you've paid for, and you keep access until then. Running iBridge yourself has no subscription."], [ACCOUNT]],

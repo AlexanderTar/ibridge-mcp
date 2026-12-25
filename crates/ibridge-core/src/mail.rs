@@ -262,6 +262,10 @@ pub struct Unsubscribe {
 ///
 /// The message itself was accepted in every case.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "these four are the whole contract, and a new one must not compile until every result words it"
+)]
 pub enum SentCopy {
     /// Saved, under this id.
     Saved(MessageId),
@@ -319,6 +323,7 @@ pub struct CopyFailure {
 
 /// One step of saving a Sent copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CopyStep {
     /// Finding the Sent mailbox.
     MailboxLookup,

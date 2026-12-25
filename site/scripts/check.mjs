@@ -247,7 +247,8 @@ const LEGAL = {
     "end of the period you have paid for", "Stripe, which is the seller of record", "A failed payment", "Fair use", "No warranty",
     "Suspension and deletion", "Changes and contact", `iBridge is provided by ${OPERATOR}`, `agreement between you and ${OPERATOR}`, "company number 16803435", CONTACT.terms],
 };
-const LEGAL_BANNED = [/reminders?/i, /chatgpt/i, /sealed/i, /read-only/i, /read only/i, /unless you chose/i, /\{\{|\{%/, /operator of this service has not published/i,
+// "read-only" may appear since 2026-12-25: the user approved the hosted terms' wording for connections that cannot change data.
+const LEGAL_BANNED = [/reminders?/i, /chatgpt/i, /sealed/i, /unless you chose/i, /\{\{|\{%/, /operator of this service has not published/i,
   // User 2026-11-18: no risk or decryption sections, no domain names in the legal text.
   /risk remains/i, /cannot decrypt your password from storage/i, /whoever controls/i, /moments when we can still see/i,
   /mcp\.ibridge\.fyi/i, /appleid\.apple\.com/i, /googleapis\.com/i, /api\.stripe\.com/i];
@@ -298,9 +299,13 @@ const metaContent = (html, attr, name) => (html.match(new RegExp(`<meta\\b[^>]*\
 
 // ---------- GEO I1 unit 2: Open Graph tags and the effective date on /privacy and /terms ----------
 // Effective is the date of the last change to the legal text: a72dc5f (2026-11-18) dropped the risk sections and domain names;
-// later commits touched only the repo links and the meta CSP; 2026-12-04 named Endurance Intelligence Ltd as operator and its contacts.
-// Update both fields whenever the policy or terms wording changes.
-const EFFECTIVE = { iso: "2026-12-04", shown: "4 December 2026" };
+// later commits touched only the repo links and the meta CSP; 2026-12-04 named Endurance Intelligence Ltd as operator and its contacts;
+// 2026-12-25 said in the terms that a read-only connection cannot change data.
+// Update a page's two fields whenever its wording changes.
+const EFFECTIVE = {
+  privacy: { iso: "2026-12-04", shown: "4 December 2026" },
+  terms: { iso: "2026-12-25", shown: "25 December 2026" },
+};
 const LEGAL_META = {
   privacy: { title: "Privacy policy · iBridge", description: "How iBridge handles your data: what it stores, what it can and cannot see, and how to delete it." },
   terms: { title: "Terms of use · iBridge", description: "The terms for using iBridge: your account, subscription and payment, fair use and what iBridge does not promise." },
@@ -323,9 +328,10 @@ function checkLegalMeta() {
     assert(metaContent(html, "name", "twitter:title") === want.title && metaContent(html, "name", "twitter:description") === want.description, `${name}: twitter:title and twitter:description`);
     assert(metaContent(html, "name", "twitter:image") === `${SITE_URL}/og.png`, `${name}: twitter:image`);
     // The visible date sits in the page head, under the heading, as a <time> element.
+    const effective = EFFECTIVE[name];
     const head = (html.match(/<header\b[^>]*class="[^"]*legal-head[^"]*"[\s\S]*?<\/header>/) || [""])[0];
-    assert(new RegExp(`<time datetime="${EFFECTIVE.iso}">${EFFECTIVE.shown}</time>`).test(head), `${name}: the page head must show <time datetime="${EFFECTIVE.iso}">${EFFECTIVE.shown}</time>`);
-    assert(visibleText(head).includes(`Effective ${EFFECTIVE.shown}`), `${name}: the visible text must read "Effective ${EFFECTIVE.shown}"`);
+    assert(new RegExp(`<time datetime="${effective.iso}">${effective.shown}</time>`).test(head), `${name}: the page head must show <time datetime="${effective.iso}">${effective.shown}</time>`);
+    assert(visibleText(head).includes(`Effective ${effective.shown}`), `${name}: the visible text must read "Effective ${effective.shown}"`);
   }
 }
 

@@ -25,7 +25,7 @@ When you sign in, the server checks the password with iCloud, then seals one cop
 
 On each `/mcp` request the server derives the key from the bearer token the request carries, opens that copy, logs in to iCloud, and wipes its working copy of the password.
 
-A copy of the database, the backups and every server setting is not enough to read a password: the key exists only in the token that the client holds.
+A copy of the database, the backups and every server setting is not enough to read a password: no key is ever stored. Each exists only in the token that the client holds or, for up to five minutes, in the secret of a [download link](#download-links).
 
 ## Limits of sealing
 

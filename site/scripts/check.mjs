@@ -621,7 +621,6 @@ async function homeLayoutProblems(page, width) {
     const lede = document.querySelector(".hero .lede");
     const rows = [...document.querySelectorAll("#facts dl > div")].map((row) => ({ dt: box(row.querySelector("dt")), dd: box(row.querySelector("dd")) }));
     return {
-      inner: window.innerWidth,
       h1: h1 && box(h1), lede: lede && box(lede), btn: box(document.querySelector(".hero .btn-row")),
       rows,
       code: [...document.querySelectorAll("#facts code")].map((c) => ({ text: c.textContent, ...box(c) })),
@@ -630,7 +629,7 @@ async function homeLayoutProblems(page, width) {
   });
   const out = [];
   if (!m.h1 || !m.lede) return ["the hero needs an h1 and a lede"];
-  if (m.h1.l < 0 || m.h1.r > m.inner) out.push(`the h1 leaves the viewport (${Math.round(m.h1.l)} to ${Math.round(m.h1.r)} of ${m.inner})`);
+  if (m.h1.l < 0 || m.h1.r > width) out.push(`the h1 leaves the viewport (${Math.round(m.h1.l)} to ${Math.round(m.h1.r)} of ${width})`);
   if (!(m.h1.b <= m.lede.t && m.lede.b <= m.btn.t)) out.push("the definition must sit between the h1 and the buttons");
   if (m.rows.length === 0) out.push("no facts rows in the layout");
   for (const [i, r] of m.rows.entries()) {
@@ -638,17 +637,17 @@ async function homeLayoutProblems(page, width) {
     else if (!(r.dd.t >= r.dt.b - 1)) out.push(`facts row ${i + 1}: at ${width}px the text must sit below its label`);
     if (i > 0 && !(r.dt.t >= m.rows[i - 1].dd.b - 1)) out.push(`facts row ${i + 1}: rows overlap`);
   }
-  for (const e of [...m.factsText, ...m.code]) if (e.l < 0 || e.r > m.inner + 0.5) out.push(`facts text "${e.text}" leaves the viewport (${Math.round(e.l)} to ${Math.round(e.r)} of ${m.inner})`);
+  for (const e of [...m.factsText, ...m.code]) if (e.l < 0 || e.r > width + 0.5) out.push(`facts text "${e.text}" leaves the viewport (${Math.round(e.l)} to ${Math.round(e.r)} of ${width})`);
   // The FAQ, every answer open: each question is a 44px tap target and each answer fits the viewport.
   const faq = await page.evaluate(() => {
     const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: el.scrollWidth, c: el.clientWidth }; };
     document.querySelectorAll("#faq details").forEach((d) => { d.open = true; });
-    return { inner: window.innerWidth, items: [...document.querySelectorAll("#faq details")].map((d) => ({ q: d.querySelector("summary").textContent.trim(), summary: box(d.querySelector("summary")), answer: box(d.querySelector(".answer")) })) };
+    return { items: [...document.querySelectorAll("#faq details")].map((d) => ({ q: d.querySelector("summary").textContent.trim(), summary: box(d.querySelector("summary")), answer: box(d.querySelector(".answer")) })) };
   });
   if (faq.items.length === 0) out.push("no FAQ items in the layout");
   for (const [i, it] of faq.items.entries()) {
     if (it.summary.b - it.summary.t < 44) out.push(`FAQ "${it.q}": the question is ${Math.round(it.summary.b - it.summary.t)}px tall, under the 44px tap target`);
-    if (it.answer.l < 0 || it.answer.r > faq.inner + 0.5 || it.answer.w > it.answer.c) out.push(`FAQ "${it.q}": the answer leaves the viewport or its box`);
+    if (it.answer.l < 0 || it.answer.r > width + 0.5 || it.answer.w > it.answer.c) out.push(`FAQ "${it.q}": the answer leaves the viewport or its box`);
     if (!(it.answer.t >= it.summary.b - 1)) out.push(`FAQ "${it.q}": the answer must sit below its question`);
     if (i > 0 && !(it.summary.t >= faq.items[i - 1].answer.b - 1)) out.push(`FAQ "${it.q}": overlaps the answer above`);
   }
@@ -657,7 +656,9 @@ async function homeLayoutProblems(page, width) {
 
 // On phone widths (320 to 430px), with the browser's default font at 16, 20, 24 and 32px (root font-size 100% to 200%):
 // the standalone security-model link is a 44px tap target that overlaps no other link, and each command in the facts
-// list wraps only at spaces (never inside a flag or a word) without running past the 16px content edge. Measured
+// list wraps only at spaces (never inside a flag or a word) without running past the 16px content edge. The page never
+// scrolls sideways. Widths are compared with the viewport that was set: under mobile emulation window.innerWidth grows
+// with overflowing content. Measured
 // from laid-out boxes and line breaks: a command's rendered lines, joined by single spaces, must give it back.
 async function checkNarrowHome(browser, origin) {
   for (const scheme of ["light", "dark"]) {
@@ -693,7 +694,7 @@ async function checkNarrowHome(browser, origin) {
           };
           const codes = [...document.querySelectorAll("#facts code")].map((c) => ({ command: c.textContent, lines: linesOf(c), ...box(c) }));
           const rest = [...document.querySelectorAll("#faq a, #faq summary")].filter((e) => e !== link).map(box);
-          return { inner: window.innerWidth, link: box(link), rest, codes, scroll: document.documentElement.scrollWidth };
+          return { link: box(link), rest, codes, scroll: document.documentElement.scrollWidth };
         }, SECURITY_MODEL);
         const h = m.link.b - m.link.t;
         if (h < 44 - 0.5) fail(`${where}: the security-model link is ${Math.round(h)}px tall, under the 44px tap target`);
@@ -701,8 +702,9 @@ async function checkNarrowHome(browser, origin) {
         if (m.codes.length === 0) fail(`${where}: no command in the facts list`);
         for (const c of m.codes) {
           if (c.lines.join(" ") !== c.command) fail(`${where}: a facts command breaks inside a flag or word: ${JSON.stringify(c.lines)}`);
-          if (c.l < 0 || c.r > m.inner - 16 + 0.5 || m.scroll > m.inner) fail(`${where}: "${c.command}" runs past the 16px content edge (${Math.round(c.l)} to ${Math.round(c.r)} of ${m.inner}, page ${m.scroll})`);
+          if (c.l < 0 || c.r > width - 16 + 0.5) fail(`${where}: "${c.command}" runs past the 16px content edge (${Math.round(c.l)} to ${Math.round(c.r)} of ${width})`);
         }
+        if (m.scroll > width) fail(`${where}: the page scrolls sideways (${m.scroll}px wide)`);
       }
     }
     await page.close();

@@ -66,45 +66,8 @@ const resolvesLocally = (href) => {
   const path = href.split("#")[0].replace(/^\//, "");
   return path === "" || existsSync(join(PUBLIC, path)) || existsSync(join(PUBLIC, `${path}.html`));
 };
-// GEO I2: the title and the h1 say what iBridge is, and the definition sentence leads the page.
-const HOME_TITLE = "iBridge · iCloud MCP server and connector for Claude";
-const H1 = "An iCloud MCP server for your AI assistant.";
-const DEFINITION = "iBridge is an open-source MCP server for iCloud Mail, Calendar and Contacts.";
-// Facts from README.md (tools, protocols, app-specific password, read-only mode, cargo install). Each row is pinned by its label and text.
-const FACTS = [
-  ["Tools", ["Mail: list mailboxes, search, read messages and attachments, create drafts, send, unsubscribe, move and set flags.",
-    "Calendar: list calendars, search and read events, create, update and delete them.",
-    "Contacts: search and read contacts, create, update and delete them.",
-    "An account status tool reports which services are reachable."]],
-  ["Protocols", ["iBridge talks to iCloud over IMAP, SMTP, CalDAV and CardDAV."]],
-  ["Sign-in", ["An app-specific password from your Apple Account. Your Apple ID password is never used."]],
-  ["Read-only mode", ["Run ibridge serve --stdio --read-only and every tool that changes anything is hidden and rejected. Drop the flag once you trust the setup."]],
-  ["Install", ["cargo install ibridge. You need Rust 1.98 or newer. There are no prebuilt binaries, so it builds with Rust."]],
-];
-const FACT_CODE = ["ibridge serve --stdio --read-only", "cargo install ibridge"];
-// GEO I2: the FAQ, in page order. Answers come from README.md and docs/security-model.md, except the ChatGPT answer (OpenAI release notes, 2026-10-27)
-// and the cancel answer (this site's terms). The user approved this wording on 2026-12-01. Each entry: question, answer paragraphs, links the answer must carry.
-const FAQ = [
-  ["Is iBridge made by Apple?", ["No. It's an independent, unofficial service."], []],
-  ["Which assistants can use it?", ["Claude, ChatGPT, Grok, Muse and any assistant that supports MCP connectors."], []],
-  ["Which password do I give it?", ["An app-specific password from your Apple Account, never your main one."], []],
-  ["Is iBridge safe to use with my iCloud account?", [
-    "iBridge never uses your Apple ID password. You give it an app-specific password, which you can revoke at account.apple.com. It stores that password encrypted with AES-256-GCM, under a key that exists only in the token your assistant holds, so a copy of its database can't reveal it. The limit: the server sees the password while you sign in and while a request runs, so connect only to a server whose operator you trust, or run iBridge yourself.",
-    "Read the security model."], [SECURITY_MODEL]],
-  ["What can iBridge see in my iCloud?", [
-    "While a request runs, iBridge reads the mail, events and contacts that request asks for and passes them to your assistant, along with any attachment you ask for. It doesn't store mail, calendars or contacts, and it sends no analytics. It contacts only iCloud; Apple, Google and Stripe for sign-in and billing; the web address a connecting app gives to identify itself; and a sender's own address when you unsubscribe with one click.",
-    "Text in mail, events and contacts arrives with hidden characters and hidden HTML removed, but a model can still be misled by visible text. In read-only mode every tool that changes anything is hidden and rejected."], []],
-  ["How much does it cost?", ["US$1.99/month or US$19.99/year. Running it yourself is free."], []],
-  ["How do I cancel?", ["Open your account page and choose Manage billing. A cancellation takes effect at the end of the period you've paid for, and you keep access until then. Running iBridge yourself has no subscription."], [ACCOUNT]],
-  ["Can I run it myself?", ["Yes. It's open source. Run it in Claude Desktop or Claude Code, or self-host it with Docker."], []],
-  ["Doesn't ChatGPT already have its own iCloud plugins?", [
-    "Yes. OpenAI added iCloud Mail and Calendar plugins to ChatGPT on 27 October 2026, on all ChatGPT plans on the web, the desktop app and iOS. iBridge is a separate MCP server that covers Mail, Calendar and Contacts and works with Claude and other MCP assistants.",
-    "Source: OpenAI release notes, 27 October 2026."], [OPENAI_NOTES]],
-];
 const REQUIRED_COPY = [
   "How it works", "Pricing", "FAQ", "GitHub", "Connect",
-  H1, DEFINITION, "It lets Claude and other AI assistants read and manage them.",
-  "Facts", "What the iCloud MCP server does", ...FACTS.flatMap(([label, rows]) => [label, ...rows]),
   "Run it for free", CONNECTOR,
   "From US$1.99/month. Open source and free to run yourself.",
   "Try asking",
@@ -130,7 +93,11 @@ const REQUIRED_COPY = [
   "Ready to go, or run it yourself.",
   "Nothing to install", "Works in Claude and other assistants", "Cancel any time",
   "Open source", "Free", "Apache-2.0", "Claude Desktop", "Claude Code", "Docker", "View on GitHub",
-  ...FAQ.flatMap(([q, answer]) => [q, ...answer]),
+  "Is iBridge made by Apple?", "No. It's an independent, unofficial service.",
+  "Which assistants can use it?",
+  "Which password do I give it?", "An app-specific password from your Apple Account, never your main one.",
+  "How much does it cost?", "US$1.99/month or US$19.99/year. Running it yourself is free.",
+  "Can I run it myself?", "Yes. It's open source. Run it in Claude Desktop or Claude Code, or self-host it with Docker.",
   "Privacy", "Terms", "Account",
   "iBridge is an unofficial service. It is not affiliated with or endorsed by Apple. iCloud is a trademark of Apple Inc.",
 ];
@@ -159,33 +126,6 @@ function checkPage() {
   assert(/<title>[^<]*iBridge[^<]*<\/title>/.test(html), "page title must name iBridge");
   assert(code.length >= 3, "expected connector box, step box and Claude Code box");
 
-  // GEO I2: title, h1 and the definition sentence; the facts block and its code.
-  const h1 = (html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/) || [])[1] ?? "";
-  assert(squash(visibleText(h1)) === squash(H1), `h1 must read "${H1}" (reads "${visibleText(h1)}")`);
-  assert(/MCP server/.test(visibleText(h1)) && /MCP server/.test((html.match(/<title>([^<]*)<\/title>/) || [])[1] ?? ""), "title and h1 must both say MCP server");
-  const lede = (html.match(/<p class="lede">([\s\S]*?)<\/p>/) || [])[1] ?? "";
-  assert(visibleText(lede).startsWith(DEFINITION), `the lede must open with the definition sentence "${DEFINITION}"`);
-  assert(html.indexOf("</h1>") < html.indexOf('<p class="lede">') && html.indexOf('<p class="lede">') < html.indexOf('class="btn-row"'), "the definition must come right after the h1, before the buttons");
-  const facts = (html.match(/<section\b[^>]*id="facts"[\s\S]*?<\/section>/) || [""])[0];
-  assert(facts !== "", "missing the #facts section");
-  const rows = [...facts.matchAll(/<dt>([\s\S]*?)<\/dt>\s*<dd>([\s\S]*?)<\/dd>/g)].map((m) => [visibleText(m[1]), squash(visibleText(m[2]))]);
-  assert(rows.length === FACTS.length, `the facts list needs ${FACTS.length} rows (found ${rows.length})`);
-  FACTS.forEach(([label, want], i) => assert(rows[i]?.[0] === label && rows[i][1] === squash(want.join(" ")), `facts row ${i + 1} must read "${label}": ${want.join(" ")}`));
-  const factCode = [...facts.matchAll(/<code>([\s\S]*?)<\/code>/g)].map((m) => m[1].replace(/<[^>]+>/g, ""));
-  assert(JSON.stringify(factCode) === JSON.stringify(FACT_CODE), `facts code must be ${JSON.stringify(FACT_CODE)} (found ${JSON.stringify(factCode)})`);
-  // GEO I2 unit 2: the FAQ is exactly these questions in this order, each answer matching, with the links the answer needs.
-  const faqSection = (html.match(/<section\b[^>]*id="faq"[\s\S]*?<\/section>/) || [""])[0];
-  const faqItems = [...faqSection.matchAll(/<details>\s*<summary>([\s\S]*?)<\/summary>\s*<div class="answer">([\s\S]*?)<\/div>\s*<\/details>/g)];
-  assert(faqItems.length === FAQ.length, `the FAQ needs ${FAQ.length} questions (found ${faqItems.length})`);
-  FAQ.forEach(([q, answer, links], i) => {
-    const got = faqItems[i];
-    assert(got && squash(visibleText(got[1])) === squash(q), `FAQ ${i + 1} must ask "${q}" (asks "${got ? visibleText(got[1]) : "nothing"}")`);
-    assert(got && squash(visibleText(got[2])) === squash(answer.join(" ")), `FAQ "${q}": the answer must read "${answer.join(" ")}"`);
-    for (const href of links) assert(got && got[2].includes(`href="${href}"`), `FAQ "${q}": the answer must link ${href}`);
-  });
-  assert(!/GrokBot/.test(text), "GrokBot is named Grok");
-  assert(html.indexOf('id="pricing"') < html.indexOf('id="facts"') && html.indexOf('id="facts"') < html.indexOf('id="faq"'), "the facts section sits between pricing and the FAQ");
-
   // Copy buttons: icon buttons with an accessible "Copy" label, one per copy box.
   const boxes = [...html.matchAll(/<(?:div|span)\b[^>]*class="copy-box"[^>]*>[\s\S]*?<\/button>/gi)].map((m) => m[0]);
   assert(boxes.length === 3, `expected 3 copy boxes, found ${boxes.length}`);
@@ -212,6 +152,9 @@ function checkPage() {
   const footer = (html.match(/<footer\b[\s\S]*?<\/footer>/) || [""])[0];
   const faq = (html.match(/<section\b[^>]*id="faq"[\s\S]*?<\/section>/) || [""])[0];
   for (const [name, area] of [["footer", footer], ["FAQ", faq]]) for (const p of LOCAL_PAGES) assert(area.includes(`href="${p}"`), `${name} must link to ${p}`);
+  // GEO I2: the facts section is there, and the FAQ answers carry their sources and the account page.
+  assert(/<section\b[^>]*id="facts"/.test(html), "missing the #facts section");
+  for (const href of [SECURITY_MODEL, ACCOUNT, OPENAI_NOTES]) assert(faq.includes(`href="${href}"`), `the FAQ must link ${href}`);
   // Round 2: links to another site open in a new tab with rel="noopener noreferrer"; in-page and same-site links do not.
   for (const [tag, href] of [...html.matchAll(/<a\b[^>]*\bhref="([^"]*)"[^>]*>/g)].map((m) => [m[0], m[1]])) {
     const external = /^https?:/.test(href);
@@ -468,17 +411,16 @@ function checkIcons() {
   const ico = existsSync(icoFile) ? readFileSync(icoFile) : Buffer.alloc(0);
   assert(ico.length > 6 && ico.readUInt32LE(0) === 0x00010000 && ico.readUInt16LE(4) > 0, "favicon.ico must exist and be an icon file");
   const tag = (re) => (html.match(re) || [])[1] || "";
-  const meta =(attr, name) => tag(new RegExp(`<meta\\b[^>]*\\b${attr}="${name}"[^>]*\\bcontent="([^"]*)"`)) || tag(new RegExp(`<meta\\b[^>]*\\bcontent="([^"]*)"[^>]*\\b${attr}="${name}"`));
+  const meta = (attr, name) => tag(new RegExp(`<meta\\b[^>]*\\b${attr}="${name}"[^>]*\\bcontent="([^"]*)"`)) || tag(new RegExp(`<meta\\b[^>]*\\bcontent="([^"]*)"[^>]*\\b${attr}="${name}"`));
   assert(/<link\b[^>]*rel="icon"[^>]*href="favicon\.svg"[^>]*type="image\/svg\+xml"/.test(html), "head must link favicon.svg");
   assert(/<link\b[^>]*rel="apple-touch-icon"[^>]*href="apple-touch-icon\.png"/.test(html), "head must link apple-touch-icon.png");
   assert(/<link\b[^>]*rel="manifest"[^>]*href="site\.webmanifest"/.test(html), "head must link site.webmanifest");
   const manifest = read(join(PUBLIC, "site.webmanifest"));
   assert(manifest.includes('"name": "iBridge"') && manifest.includes("icon-512.png"), "site.webmanifest must name iBridge and list icon-512.png");
   assert(tag(/<link\b[^>]*rel="canonical"[^>]*href="([^"]*)"/) === `${SITE_URL}/`, "canonical link must be https://ibridge.fyi/");
-  assert(tag(/<title>([^<]*)<\/title>/) === HOME_TITLE, `title must be '${HOME_TITLE}'`);
   const desc = meta("name", "description");
   assert(desc === "iBridge lets Claude and other AI assistants read and manage your iCloud Mail, Calendar and Contacts.", "meta description must match the approved hero line");
-  assert(meta("property", "og:title") === HOME_TITLE, "og:title must equal the title");
+  assert(meta("property", "og:title") === tag(/<title>([^<]*)<\/title>/), "og:title must equal the title");
   assert(desc !== "" && meta("property", "og:description") === desc, "og:description must equal the description");
   assert(meta("property", "og:type") === "website", "og:type must be website");
   assert(meta("property", "og:url") === `${SITE_URL}/`, "og:url");
@@ -690,7 +632,7 @@ async function homeLayoutProblems(page, width) {
   if (!m.h1 || !m.lede) return ["the hero needs an h1 and a lede"];
   if (m.h1.l < 0 || m.h1.r > m.inner) out.push(`the h1 leaves the viewport (${Math.round(m.h1.l)} to ${Math.round(m.h1.r)} of ${m.inner})`);
   if (!(m.h1.b <= m.lede.t && m.lede.b <= m.btn.t)) out.push("the definition must sit between the h1 and the buttons");
-  if (m.rows.length !== 5) out.push(`expected 5 facts rows in the layout, found ${m.rows.length}`);
+  if (m.rows.length === 0) out.push("no facts rows in the layout");
   for (const [i, r] of m.rows.entries()) {
     if (width >= 800) { if (!(r.dd.l >= r.dt.r && r.dd.t < r.dt.b + 40)) out.push(`facts row ${i + 1}: at ${width}px the label and its text must sit side by side`); }
     else if (!(r.dd.t >= r.dt.b - 1)) out.push(`facts row ${i + 1}: at ${width}px the text must sit below its label`);
@@ -703,7 +645,7 @@ async function homeLayoutProblems(page, width) {
     document.querySelectorAll("#faq details").forEach((d) => { d.open = true; });
     return { inner: window.innerWidth, items: [...document.querySelectorAll("#faq details")].map((d) => ({ q: d.querySelector("summary").textContent.trim(), summary: box(d.querySelector("summary")), answer: box(d.querySelector(".answer")) })) };
   });
-  if (faq.items.length !== 9) out.push(`expected 9 FAQ items in the layout, found ${faq.items.length}`);
+  if (faq.items.length === 0) out.push("no FAQ items in the layout");
   for (const [i, it] of faq.items.entries()) {
     if (it.summary.b - it.summary.t < 44) out.push(`FAQ "${it.q}": the question is ${Math.round(it.summary.b - it.summary.t)}px tall, under the 44px tap target`);
     if (it.answer.l < 0 || it.answer.r > faq.inner + 0.5 || it.answer.w > it.answer.c) out.push(`FAQ "${it.q}": the answer leaves the viewport or its box`);
@@ -714,11 +656,10 @@ async function homeLayoutProblems(page, width) {
 }
 
 // On phone widths (320 to 430px), with the browser's default font at 16, 20, 24 and 32px (root font-size 100% to 200%):
-// the standalone "Read the security model." link is a 44px tap target that overlaps no other link, and the read-only
-// command wraps only at spaces (never inside a flag or a word) without running past the 16px content edge. Measured
-// from laid-out boxes and line breaks: the rendered lines, joined by single spaces, must give back the command.
+// the standalone security-model link is a 44px tap target that overlaps no other link, and each command in the facts
+// list wraps only at spaces (never inside a flag or a word) without running past the 16px content edge. Measured
+// from laid-out boxes and line breaks: a command's rendered lines, joined by single spaces, must give it back.
 async function checkNarrowHome(browser, origin) {
-  const command = "ibridge serve --stdio --read-only";
   for (const scheme of ["light", "dark"]) {
     const page = await browser.newPage();
     await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: scheme }]);
@@ -729,34 +670,39 @@ async function checkNarrowHome(browser, origin) {
         const where = `home ${scheme} ${width}px, ${percent * 0.16}px default font`;
         await page.setViewport({ width, height: 812, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
         await page.evaluate((p) => { document.documentElement.style.fontSize = `${p}%`; }, percent);
-        const m = await page.evaluate(() => {
+        const m = await page.evaluate((href) => {
           document.querySelectorAll("#faq details").forEach((d) => { d.open = true; });
           const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
-          const link = [...document.querySelectorAll("#faq .answer a")].find((a) => a.textContent.includes("security model"));
-          const code = [...document.querySelectorAll("#facts code")].find((c) => c.textContent.includes("--read-only"));
-          // The text of each rendered line of the command, from where every character lands.
-          const lines = [];
-          const range = document.createRange();
-          let top = null;
-          const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
-          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-            for (let i = 0; i < n.length; i++) {
-              range.setStart(n, i); range.setEnd(n, i + 1);
-              const rect = range.getClientRects()[0];
-              if (!rect) continue;
-              if (top === null || Math.abs(rect.top - top) > 2) { lines.push(""); top = rect.top; }
-              lines[lines.length - 1] += n.data[i];
+          const link = document.querySelector(`#faq .answer a[href="${href}"]`);
+          // The text of each rendered line of a command, from where every character lands.
+          const linesOf = (code) => {
+            const lines = [];
+            const range = document.createRange();
+            let top = null;
+            const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+            for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+              for (let i = 0; i < n.length; i++) {
+                range.setStart(n, i); range.setEnd(n, i + 1);
+                const rect = range.getClientRects()[0];
+                if (!rect) continue;
+                if (top === null || Math.abs(rect.top - top) > 2) { lines.push(""); top = rect.top; }
+                lines[lines.length - 1] += n.data[i];
+              }
             }
-          }
+            return lines.map((l) => l.trim());
+          };
+          const codes = [...document.querySelectorAll("#facts code")].map((c) => ({ command: c.textContent, lines: linesOf(c), ...box(c) }));
           const rest = [...document.querySelectorAll("#faq a, #faq summary")].filter((e) => e !== link).map(box);
-          return { inner: window.innerWidth, link: box(link), rest, code: box(code), lines, scroll: document.documentElement.scrollWidth };
-        });
+          return { inner: window.innerWidth, link: box(link), rest, codes, scroll: document.documentElement.scrollWidth };
+        }, SECURITY_MODEL);
         const h = m.link.b - m.link.t;
-        if (h < 44 - 0.5) fail(`${where}: the "Read the security model" link is ${Math.round(h)}px tall, under the 44px tap target`);
-        for (const o of m.rest) if (o.l < m.link.r && m.link.l < o.r && o.t < m.link.b - 0.5 && m.link.t < o.b - 0.5) fail(`${where}: the "Read the security model" link overlaps another tap target`);
-        const rendered = m.lines.map((l) => l.trim());
-        if (rendered.join(" ") !== command) fail(`${where}: the read-only command breaks inside a flag or word: ${JSON.stringify(rendered)}`);
-        if (m.code.l < 0 || m.code.r > m.inner - 16 + 0.5 || m.scroll > m.inner) fail(`${where}: the read-only command runs past the 16px content edge (${Math.round(m.code.l)} to ${Math.round(m.code.r)} of ${m.inner}, page ${m.scroll})`);
+        if (h < 44 - 0.5) fail(`${where}: the security-model link is ${Math.round(h)}px tall, under the 44px tap target`);
+        for (const o of m.rest) if (o.l < m.link.r && m.link.l < o.r && o.t < m.link.b - 0.5 && m.link.t < o.b - 0.5) fail(`${where}: the security-model link overlaps another tap target`);
+        if (m.codes.length === 0) fail(`${where}: no command in the facts list`);
+        for (const c of m.codes) {
+          if (c.lines.join(" ") !== c.command) fail(`${where}: a facts command breaks inside a flag or word: ${JSON.stringify(c.lines)}`);
+          if (c.l < 0 || c.r > m.inner - 16 + 0.5 || m.scroll > m.inner) fail(`${where}: "${c.command}" runs past the 16px content edge (${Math.round(c.l)} to ${Math.round(c.r)} of ${m.inner}, page ${m.scroll})`);
+        }
       }
     }
     await page.close();

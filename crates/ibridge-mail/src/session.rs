@@ -1164,6 +1164,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn send_saves_the_copy_when_the_idle_connection_has_gone_silent() {
+        let capture = SmtpCapture::start().await;
+        let fake = FakeImap::spawn(FakeScript {
+            stall_first_connection_on: Some("NOOP"),
+            ..FakeScript::default()
+        });
+        let imap = ImapPool::new(credentials(), fake.clone());
+        let smtp = SmtpClient::plain(credentials(), capture.host(), capture.port())
+            .expect("loopback host is allowed");
+        let session = MailSession::new(imap, smtp);
+        session
+            .imap()
+            .capabilities()
+            .await
+            .expect("leaves an idle connection");
+        let message = draft();
+        // The clock stays real until SMTP is done and the probe is with the server.
+        let freeze = async {
+            while !fake.commands().contains(&"NOOP") {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::pause();
+        };
+        let (outcome, ()) = tokio::join!(session.send(&message), freeze);
+        let outcome = outcome.expect("SMTP accepted the message");
+        assert!(
+            matches!(outcome.copy, SentCopy::Saved(_)),
+            "a fresh login saves the copy, got {:?}",
+            outcome.copy
+        );
+        assert_eq!(capture.deliveries(), 1, "one email");
+        assert_eq!(fake.appended().len(), 1, "one copy");
+        assert_eq!(fake.login_count(), 2, "the silent connection was replaced");
+    }
+
+    #[tokio::test]
     async fn send_returns_without_a_sent_copy_when_the_append_stalls() {
         let capture = SmtpCapture::start().await;
         let fake = FakeImap::spawn(FakeScript {

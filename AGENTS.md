@@ -67,7 +67,7 @@ The product is "iBridge" in README and docs prose; lowercase `ibridge` is only f
 
 ## IMAP pool
 
-Never put an IMAP session back in the pool after a reply the parser rejected or a `Network` error: async-imap ends the stream for good, and `Session::noop()` still returns `Ok`. End every leased call with `lease.settle(result)`, run commands with `lease.run`, and never print the parse error text (it holds mail content). See "IMAP pool" in `docs/local-development.md`.
+Never put an IMAP session back in the pool after a reply the parser rejected or a `Network` error: async-imap ends the stream for good, and `Session::noop()` still returns `Ok`. End every leased call with `lease.settle(result)`, run commands with `lease.run`, and never print the parse error text (it holds mail content). The `NOOP` probe of an idle session has a 2 s limit; never wait on an idle session without one. See "IMAP pool" in `docs/local-development.md`.
 
 ## Temporary files in tests
 

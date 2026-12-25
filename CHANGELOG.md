@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- An idle iCloud mail connection is now given 2 seconds to answer its check before it is reused. A connection that had died without closing could leave the check waiting until the whole call ran out of time, including the 8 seconds for saving the Sent copy, although a fresh sign-in would have worked. It is now dropped and the server signs in again. This covers every mail tool.
 - ibridge.fyi answers `/favicon.ico` with the iBridge icon instead of a 404.
 - With `IBRIDGE_HOME_URL` set, the hosted server's `/` and `/terms` name the matching page on that site as their canonical address, and `/privacy` is marked `noindex`, so search engines do not list the same pages twice. Unset, the pages are unchanged.
 - ibridge.fyi says it is an iCloud MCP server in its title and heading, lists the facts (tools, protocols, sign-in, read-only mode, install) and answers more questions in its FAQ, which the README repeats.

@@ -117,6 +117,9 @@ pub struct FakeScript {
     /// The server reads this command (`APPEND`, `SEARCH`, ...) and then never answers it, and
     /// keeps the connection open. The command is recorded in [`FakeImap::commands`] first.
     pub stall_on: Option<&'static str>,
+    /// Like [`FakeScript::stall_on`], on the first connection only: a connection that has
+    /// gone silent while every later one is healthy.
+    pub stall_first_connection_on: Option<&'static str>,
 }
 
 /// The text of a refusal from [`FakeScript::refuse`]. A client must never pass it on.
@@ -271,10 +274,15 @@ async fn serve(
     script: FakeScript,
     observed: Arc<Mutex<Observed>>,
 ) -> io::Result<()> {
-    {
+    let first_connection = {
         let mut observed = observed.lock().expect("observed lock");
         observed.connections += 1;
-    }
+        observed.connections == 1
+    };
+    let silent_on = script
+        .stall_first_connection_on
+        .filter(|_| first_connection)
+        .or(script.stall_on);
     stream.write_all(&greeting()).await?;
     stream.flush().await?;
 
@@ -304,7 +312,7 @@ async fn serve(
                     &mut next_uid,
                     &observed,
                 );
-                if script.stall_on == Some(command.name()) {
+                if silent_on == Some(command.name()) {
                     std::future::pending::<()>().await;
                 }
                 buf.drain(..consumed);

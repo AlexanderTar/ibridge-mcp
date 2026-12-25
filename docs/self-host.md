@@ -35,7 +35,7 @@ docker run --rm --name ibridge -p 8080:8080 -v ibridge-data:/data \
 | `IBRIDGE_SIGNUPS` | `open` (default) or `closed`. `closed` needs the allowlist. |
 | `IBRIDGE_SIGNUP_CAP` | Accounts an open public service holds. Default 50. Whole number, at least 1. |
 | `IBRIDGE_CONTACT` | Contact address shown on the privacy and terms pages. One line, at most 200 characters. |
-| `IBRIDGE_HOME_URL` | Optional. An https origin, such as your product's home page, with no path. While it is set, a browser that opens `/mcp` gets a `302` to it: a `GET` whose `Accept` includes `text/html` and not `text/event-stream`, with no `Authorization` header. MCP clients and every other request are answered as before. A value that is not an https origin stops the server at startup. |
+| `IBRIDGE_HOME_URL` | Optional. An https origin, such as your product's home page, with no path. While it is set, a browser that opens `/mcp` gets a `302` to it: a `GET` whose `Accept` includes `text/html` and not `text/event-stream`, with no `Authorization` header. MCP clients and every other request are answered as before. It also tells search engines where your own pages are: `/` names `<home>/` as its canonical address, `/terms` names `<home>/terms`, and `/privacy` is marked `noindex`, because the server's policy says more than a product site's usually does. Set it only if your home site has a `/terms` page. Unset, the three pages carry neither. A value that is not an https origin stops the server at startup. |
 | `IBRIDGE_BEHIND_PROXY` | `true` or `false` (default). Turn it on behind Fly's or Railway's proxy. See [Behind a proxy](#behind-a-proxy). |
 | `IBRIDGE_LOG` | Log level: `error`, `warn`, `info` (default), `debug` or `trace`. Logs are JSON on stdout. |
 

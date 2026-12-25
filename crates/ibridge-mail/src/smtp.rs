@@ -221,12 +221,12 @@ impl SmtpClient {
         self.transmit(mail).await.map(|_| ())
     }
 
-    /// Sends `mail` and returns the exact bytes that were transmitted.
+    /// Sends `mail` and returns exactly what was transmitted.
     ///
     /// # Errors
     ///
     /// Same as [`Self::send`].
-    pub(crate) async fn transmit(&self, mail: &OutgoingMail) -> Result<Vec<u8>, CoreError> {
+    pub(crate) async fn transmit(&self, mail: &OutgoingMail) -> Result<BuiltMessage, CoreError> {
         let message = build_message(mail)?;
         let envelope = build_envelope(mail)?;
         let login = self.credentials.for_auth()?;
@@ -237,7 +237,7 @@ impl SmtpClient {
             recipients = mail.to.len(),
         );
         // Boxed: the open connection makes this future large, and callers embed it.
-        match Box::pin(self.deliver(&login, &envelope, &message))
+        match Box::pin(self.deliver(&login, &envelope, &message.bytes))
             .instrument(span)
             .await
         {
@@ -402,7 +402,15 @@ fn is_loopback(host: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
-pub(crate) fn build_message(mail: &OutgoingMail) -> Result<Vec<u8>, CoreError> {
+/// One message as it goes on the wire.
+pub(crate) struct BuiltMessage {
+    /// The whole MIME message.
+    pub(crate) bytes: Vec<u8>,
+    /// Its `Message-ID` header, angle brackets included.
+    pub(crate) message_id: String,
+}
+
+pub(crate) fn build_message(mail: &OutgoingMail) -> Result<BuiltMessage, CoreError> {
     check_headers(mail)?;
     let message_id = fresh_message_id();
     let mut builder = mail_builder::MessageBuilder::new()
@@ -419,9 +427,13 @@ pub(crate) fn build_message(mail: &OutgoingMail) -> Result<Vec<u8>, CoreError> {
         let bare: Vec<&str> = references.iter().map(|id| bare_id(id)).collect();
         builder = builder.references(bare);
     }
-    builder
+    let bytes = builder
         .write_to_vec()
-        .map_err(|_| CoreError::Protocol("smtp command failed".to_owned()))
+        .map_err(|_| CoreError::Protocol("smtp command failed".to_owned()))?;
+    Ok(BuiltMessage {
+        bytes,
+        message_id: format!("<{}>", bare_id(&message_id)),
+    })
 }
 
 /// `mail-builder` writes the angle brackets itself.
@@ -501,7 +513,7 @@ fn map_auth(error: &lettre::transport::smtp::Error) -> CoreError {
 /// Bytes of `mail`, for the round-trip test.
 #[cfg(test)]
 fn message_bytes(mail: &OutgoingMail) -> Vec<u8> {
-    build_message(mail).expect("message")
+    build_message(mail).expect("message").bytes
 }
 
 #[cfg(test)]
@@ -557,6 +569,8 @@ pub(crate) mod tests {
         mail_from: String,
         rcpt: Vec<String>,
         data: String,
+        /// Messages taken on every connection together.
+        deliveries: usize,
         /// The server has reached the point where it holds the connection open and
         /// says nothing.
         stalled: bool,
@@ -636,6 +650,11 @@ pub(crate) mod tests {
 
         pub(crate) fn mail_from(&self) -> String {
             self.seen.lock().expect("seen").mail_from.clone()
+        }
+
+        /// How many messages the server has taken.
+        pub(crate) fn deliveries(&self) -> usize {
+            self.seen.lock().expect("seen").deliveries
         }
 
         /// Envelope recipients of the last message.
@@ -744,7 +763,11 @@ pub(crate) mod tests {
             } else if starts_with_cmd(&line, "DATA") {
                 write_line(&mut reader, "354 go\r\n").await?;
                 captured.data = read_data(&mut reader).await?;
-                *seen.lock().expect("seen") = captured.clone();
+                {
+                    let mut seen = seen.lock().expect("seen");
+                    captured.deliveries = seen.deliveries + 1;
+                    *seen = captured.clone();
+                }
                 match fault {
                     Fault::DropAfterData => break,
                     Fault::StallAfterData => return stall(reader, &seen).await,

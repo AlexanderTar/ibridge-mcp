@@ -258,6 +258,88 @@ pub struct Unsubscribe {
     pub one_click: bool,
 }
 
+/// What became of the copy of a sent message in Sent Messages.
+///
+/// The message itself was accepted in every case.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SentCopy {
+    /// Saved, under this id.
+    Saved(MessageId),
+    /// The server accepted the copy and gave no usable id for it.
+    SavedWithoutId(CopyFailure),
+    /// There is no copy: the server refused it, or saving failed before the message could
+    /// reach the server.
+    NotSaved(CopyFailure),
+    /// There may or may not be a copy: the server went quiet or away once the message could
+    /// have reached it.
+    Unknown(CopyFailure),
+}
+
+impl SentCopy {
+    /// The id of the copy, when it was saved and the server gave one.
+    #[must_use]
+    pub const fn id(&self) -> Option<&MessageId> {
+        match self {
+            Self::Saved(id) => Some(id),
+            Self::SavedWithoutId(_) | Self::NotSaved(_) | Self::Unknown(_) => None,
+        }
+    }
+
+    /// Where and why the save fell short. `None` for [`SentCopy::Saved`].
+    #[must_use]
+    pub const fn failure(&self) -> Option<CopyFailure> {
+        match self {
+            Self::Saved(_) => None,
+            Self::SavedWithoutId(failure) | Self::NotSaved(failure) | Self::Unknown(failure) => {
+                Some(*failure)
+            }
+        }
+    }
+
+    /// The fixed name of the outcome, as results and logs write it.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Saved(_) => "saved",
+            Self::SavedWithoutId(_) => "saved_without_id",
+            Self::NotSaved(_) => "not_saved",
+            Self::Unknown(_) => "unknown",
+        }
+    }
+}
+
+/// Why a Sent copy was not confirmed. Carries nothing from the message or the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyFailure {
+    /// The step that fell short.
+    pub step: CopyStep,
+    /// `timed_out`, or [`CoreError::kind`](crate::CoreError::kind).
+    pub kind: &'static str,
+}
+
+/// One step of saving a Sent copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyStep {
+    /// Finding the Sent mailbox.
+    MailboxLookup,
+    /// Getting a signed-in IMAP connection.
+    Connection,
+    /// The `APPEND` command.
+    Append,
+}
+
+impl CopyStep {
+    /// The fixed name of the step, as logs write it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::MailboxLookup => "mailbox_lookup",
+            Self::Connection => "connection",
+            Self::Append => "append",
+        }
+    }
+}
+
 /// Why a one-click unsubscribe POST failed. Never carries server text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]

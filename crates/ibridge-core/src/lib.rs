@@ -22,10 +22,10 @@ pub use contacts::{
 pub use error::{CoreError, IdError, ParseError};
 pub use ids::{Created, ETag, ResourcePath, decode, decode_resource, encode, encode_resource};
 pub use mail::{
-    Attachment, AttachmentInfo, AttachmentRead, Draft, FlagChange, MailPage, MailProvider,
-    MailSearch, Mailbox, MailboxPath, MailboxRole, Message, MessageId, MessageSummary,
-    NATIVE_MAX_BYTES, NativeKind, OneClickFailure, Uid, UidValidity, Unsubscribe, UnsubscribeMail,
-    UnsubscribeMethod, native_kind,
+    Attachment, AttachmentInfo, AttachmentRead, CopyFailure, CopyStep, Draft, FlagChange, MailPage,
+    MailProvider, MailSearch, Mailbox, MailboxPath, MailboxRole, Message, MessageId,
+    MessageSummary, NATIVE_MAX_BYTES, NativeKind, OneClickFailure, SentCopy, Uid, UidValidity,
+    Unsubscribe, UnsubscribeMail, UnsubscribeMethod, native_kind,
 };
 
 #[cfg(test)]

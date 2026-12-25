@@ -260,7 +260,9 @@ impl<C: Connect + 'static> MailApi for SessionMail<C> {
 
     async fn send(&self, draft: &Draft) -> Result<SentMail, CoreError> {
         let sent = self.0.send(draft).await?;
-        Ok(SentMail { id: sent.id })
+        Ok(SentMail {
+            id: sent.copy.id().cloned(),
+        })
     }
 
     async fn unsubscribe(
@@ -269,7 +271,9 @@ impl<C: Connect + 'static> MailApi for SessionMail<C> {
         method: Option<UnsubscribeMethod>,
     ) -> Result<Unsubscribed, CoreError> {
         Ok(match self.0.unsubscribe(id, method).await? {
-            UnsubscribeOutcome::Emailed(sent) => Unsubscribed::Emailed(SentMail { id: sent.id }),
+            UnsubscribeOutcome::Emailed(sent) => Unsubscribed::Emailed(SentMail {
+                id: sent.copy.id().cloned(),
+            }),
             UnsubscribeOutcome::OneClicked => Unsubscribed::OneClicked,
             UnsubscribeOutcome::OneClickFailed {
                 failure,

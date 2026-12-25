@@ -176,7 +176,9 @@ async fn list_paths<C: Connect>(lease: &mut Lease<'_, C>) -> Result<Vec<ListedMa
 }
 
 /// LIST plus a STATUS per mailbox for its counts.
-async fn list_with<C: Connect>(lease: &mut Lease<'_, C>) -> Result<Vec<ListedMailbox>, CoreError> {
+pub(super) async fn list_with<C: Connect>(
+    lease: &mut Lease<'_, C>,
+) -> Result<Vec<ListedMailbox>, CoreError> {
     let mut mailboxes = list_paths(lease).await?;
     for mailbox in &mut mailboxes {
         let Some(session) = lease.session_mut() else {

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- ibridge.fyi answers `/favicon.ico` with the iBridge icon instead of a 404.
 - With `IBRIDGE_HOME_URL` set, the hosted server's `/` and `/terms` name the matching page on that site as their canonical address, and `/privacy` is marked `noindex`, so search engines do not list the same pages twice. Unset, the pages are unchanged.
 - ibridge.fyi says it is an iCloud MCP server in its title and heading, lists the facts (tools, protocols, sign-in, read-only mode, install) and answers more questions in its FAQ, which the README repeats.
 

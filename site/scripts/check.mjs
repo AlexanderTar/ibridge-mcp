@@ -463,8 +463,12 @@ function checkIcons() {
     const size = pngSize(join(PUBLIC, name));
     assert(size && size[0] === w && size[1] === h, `${name} must be a ${w}x${h} PNG (found ${size ? size.join("x") : "nothing"})`);
   }
+  // Browsers and crawlers ask for /favicon.ico whatever the page links.
+  const icoFile = join(PUBLIC, "favicon.ico");
+  const ico = existsSync(icoFile) ? readFileSync(icoFile) : Buffer.alloc(0);
+  assert(ico.length > 6 && ico.readUInt32LE(0) === 0x00010000 && ico.readUInt16LE(4) > 0, "favicon.ico must exist and be an icon file");
   const tag = (re) => (html.match(re) || [])[1] || "";
-  const meta = (attr, name) => tag(new RegExp(`<meta\\b[^>]*\\b${attr}="${name}"[^>]*\\bcontent="([^"]*)"`)) || tag(new RegExp(`<meta\\b[^>]*\\bcontent="([^"]*)"[^>]*\\b${attr}="${name}"`));
+  const meta =(attr, name) => tag(new RegExp(`<meta\\b[^>]*\\b${attr}="${name}"[^>]*\\bcontent="([^"]*)"`)) || tag(new RegExp(`<meta\\b[^>]*\\bcontent="([^"]*)"[^>]*\\b${attr}="${name}"`));
   assert(/<link\b[^>]*rel="icon"[^>]*href="favicon\.svg"[^>]*type="image\/svg\+xml"/.test(html), "head must link favicon.svg");
   assert(/<link\b[^>]*rel="apple-touch-icon"[^>]*href="apple-touch-icon\.png"/.test(html), "head must link apple-touch-icon.png");
   assert(/<link\b[^>]*rel="manifest"[^>]*href="site\.webmanifest"/.test(html), "head must link site.webmanifest");

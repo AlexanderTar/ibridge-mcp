@@ -1,5 +1,5 @@
 // Exports icon B (Cloud Arch) from site/design/icons into site/public:
-// favicon.svg (theme-aware), apple-touch-icon.png (180x180), icon-512.png and og.png (1200x630).
+// favicon.svg (theme-aware), favicon.ico (the hosted server's 16/32/48 px copy), apple-touch-icon.png (180x180), icon-512.png and og.png (1200x630).
 // Rasteriser: @resvg/resvg-js, pinned in package.json. Run: npm ci --prefix site && node site/scripts/export-icons.mjs
 // og.png's text is outlined from design/outfit.woff2 and design/logo (outline.mjs): no system font is used.
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -14,6 +14,8 @@ const out = (f) => join(SITE, "public", f);
 const png = (svg, width) => new Resvg(svg, { fitTo: { mode: "width", value: width }, font: { loadSystemFonts: false } }).render().asPng();
 
 copyFileSync(icons("b-cloud-arch-favicon.svg"), out("favicon.svg"));
+// Browsers ask for /favicon.ico whatever the page links.
+copyFileSync(join(SITE, "..", "crates", "ibridge-hosted", "assets", "favicon.ico"), out("favicon.ico"));
 
 const tile = readFileSync(icons("b-cloud-arch-tile-light.svg"), "utf8");
 // iOS rounds the touch icon itself and paints transparent corners black, so ship it square and full-bleed.

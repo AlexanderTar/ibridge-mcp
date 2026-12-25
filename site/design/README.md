@@ -29,6 +29,10 @@ Outfit (SIL OFL 1.1) is the only typeface: headings and the wordmark in SemiBold
 
 The generated images (`public/og.png`, the README covers, the social preview) use no installed font: `site/scripts/outline.mjs` turns their text into paths from `outfit.woff2` and places the outlined logo files.
 
+## Page-only patterns
+
+The homepage facts list (`.facts`, a two-column term and text list that stacks below 800 px) is page-only: it lives in `public/assets/page.css`, is built from the tokens, and has no component in `components.css` or `design-system.html`.
+
 ## Brand colours
 
 Ink `#0F2538`, teal `#0B7A80` and coral `#E0532B`. Teal is the interactive colour (buttons, links). Coral is decorative: the icon, rules and small labels. No option uses white-cloud-on-blue, so nothing reads as Apple's iCloud glyph.

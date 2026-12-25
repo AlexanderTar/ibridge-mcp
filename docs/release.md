@@ -8,7 +8,7 @@ iBridge ships source only: a git tag, a GitHub Release with notes, the crates on
 2. Move the `[Unreleased]` entries in `CHANGELOG.md` under a new `## [x.y.z] - date` heading and update the compare links at the bottom.
 3. Run every command in "Checks to run before you open a pull request" in `CONTRIBUTING.md` on a clean tree, then `cargo xtask registry check` (it fails until `server.json` and the crate version match).
 4. Merge to `main`, then tag the merged commit and push the tag: `git tag -s vX.Y.Z -m "iBridge X.Y.Z" && git push origin vX.Y.Z`.
-5. Create the GitHub Release from the tag with the changelog entry as its notes: `gh release create vX.Y.Z --title "iBridge X.Y.Z" --notes-file <notes>`. Attach no binaries.
+5. Create the GitHub Release from the tag starting from `.github/release-template.md`: copy it, paste the changelog entry under "What changed", then `gh release create vX.Y.Z --title "iBridge X.Y.Z" --notes-file <notes>`. Attach no binaries.
 
 ## Publishing the crates
 

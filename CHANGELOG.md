@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- ibridge.fyi answers `/favicon.ico` with the iBridge icon instead of a 404.
+- With `IBRIDGE_HOME_URL` set, the hosted server's `/` and `/terms` name the matching page on that site as their canonical address, and `/privacy` is marked `noindex`, so search engines do not list the same pages twice. Unset, the pages are unchanged.
+- ibridge.fyi says it is an iCloud MCP server in its title and heading, lists the facts (tools, protocols, sign-in, read-only mode, install) and answers more questions in its FAQ, which the README repeats.
+
 ### Removed
 
 - The Muse connector verification route, `/.well-known/muse-challenge/<token>`, and the `IBRIDGE_MUSE_CHALLENGE` setting. The path now answers 404 like any other unknown path, and the server no longer reads or checks that variable.

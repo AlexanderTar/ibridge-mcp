@@ -47,10 +47,13 @@ const CRATES = "https://crates.io/crates/ibridge";
 const REGISTRY = "https://registry.modelcontextprotocol.io/?q=io.github.AlexanderTar/ibridge";
 const LICENSE_URL = "https://www.apache.org/licenses/LICENSE-2.0";
 const GLAMA = "https://glama.ai/mcp/servers/AlexanderTar/ibridge-mcp";
+const SECURITY_MODEL = `${GITHUB}/blob/main/docs/security-model.md`;
+// Primary source for the ChatGPT answer: OpenAI's release notes, entry "October 27, 2026: iCloud Mail and Calendar plugins in ChatGPT" (read 2026-12-01).
+const OPENAI_NOTES = "https://help.openai.com/en/articles/6825453-chatgpt-release-notes";
 // Links to other sites. Privacy and Terms are pages of this site (/privacy, /terms), not links to mcp.ibridge.fyi.
 const ALLOWED_EXTERNAL = new Set([
   CONNECTOR, ACCOUNT, GITHUB,
-  `${GITHUB}/blob/main/docs/security-model.md`,
+  SECURITY_MODEL, OPENAI_NOTES,
   "https://support.apple.com/102654",
   "https://schema.org", // the JSON-LD @context: a vocabulary name, never fetched
   // The "Listed on" row: each URL was fetched and resolves (crates.io API, registry search page, Glama page) on 2026-11-27.
@@ -65,8 +68,6 @@ const resolvesLocally = (href) => {
 };
 const REQUIRED_COPY = [
   "How it works", "Pricing", "FAQ", "GitHub", "Connect",
-  "Your iCloud, in your AI assistant.",
-  "iBridge lets Claude and other AI assistants read and manage your iCloud Mail, Calendar and Contacts.",
   "Run it for free", CONNECTOR,
   "From US$1.99/month. Open source and free to run yourself.",
   "Try asking",
@@ -93,15 +94,16 @@ const REQUIRED_COPY = [
   "Nothing to install", "Works in Claude and other assistants", "Cancel any time",
   "Open source", "Free", "Apache-2.0", "Claude Desktop", "Claude Code", "Docker", "View on GitHub",
   "Is iBridge made by Apple?", "No. It's an independent, unofficial service.",
-  "Which assistants can use it?", "Claude, GrokBot and any assistant that supports MCP connectors.",
+  "Which assistants can use it?",
   "Which password do I give it?", "An app-specific password from your Apple Account, never your main one.",
   "How much does it cost?", "US$1.99/month or US$19.99/year. Running it yourself is free.",
   "Can I run it myself?", "Yes. It's open source. Run it in Claude Desktop or Claude Code, or self-host it with Docker.",
   "Privacy", "Terms", "Account",
   "iBridge is an unofficial service. It is not affiliated with or endorsed by Apple. iCloud is a trademark of Apple Inc.",
 ];
+// ChatGPT, read-only mode and the security model are no longer banned: the GEO plan (I2) puts them on the homepage.
 const BANNED = [
-  /reminders?/i, /chatgpt/i, /\btax\b/i, /security/i, /read-only/i, /full access/i, /\bhosted\b/i,
+  /reminders?/i, /\btax\b/i, /full access/i, /\bhosted\b/i,
   /main apple id password/i, /change or delete/i,
 ];
 
@@ -150,6 +152,9 @@ function checkPage() {
   const footer = (html.match(/<footer\b[\s\S]*?<\/footer>/) || [""])[0];
   const faq = (html.match(/<section\b[^>]*id="faq"[\s\S]*?<\/section>/) || [""])[0];
   for (const [name, area] of [["footer", footer], ["FAQ", faq]]) for (const p of LOCAL_PAGES) assert(area.includes(`href="${p}"`), `${name} must link to ${p}`);
+  // GEO I2: the facts section is there, and the FAQ answers carry their sources and the account page.
+  assert(/<section\b[^>]*id="facts"/.test(html), "missing the #facts section");
+  for (const href of [SECURITY_MODEL, ACCOUNT, OPENAI_NOTES]) assert(faq.includes(`href="${href}"`), `the FAQ must link ${href}`);
   // Round 2: links to another site open in a new tab with rel="noopener noreferrer"; in-page and same-site links do not.
   for (const [tag, href] of [...html.matchAll(/<a\b[^>]*\bhref="([^"]*)"[^>]*>/g)].map((m) => [m[0], m[1]])) {
     const external = /^https?:/.test(href);
@@ -242,7 +247,8 @@ const LEGAL = {
     "end of the period you have paid for", "Stripe, which is the seller of record", "A failed payment", "Fair use", "No warranty",
     "Suspension and deletion", "Changes and contact", `iBridge is provided by ${OPERATOR}`, `agreement between you and ${OPERATOR}`, "company number 16803435", CONTACT.terms],
 };
-const LEGAL_BANNED = [/reminders?/i, /chatgpt/i, /sealed/i, /read-only/i, /read only/i, /unless you chose/i, /\{\{|\{%/, /operator of this service has not published/i,
+// "read-only" may appear since 2026-12-25: the user approved the hosted terms' wording for connections that cannot change data.
+const LEGAL_BANNED = [/reminders?/i, /chatgpt/i, /sealed/i, /unless you chose/i, /\{\{|\{%/, /operator of this service has not published/i,
   // User 2026-11-18: no risk or decryption sections, no domain names in the legal text.
   /risk remains/i, /cannot decrypt your password from storage/i, /whoever controls/i, /moments when we can still see/i,
   /mcp\.ibridge\.fyi/i, /appleid\.apple\.com/i, /googleapis\.com/i, /api\.stripe\.com/i];
@@ -293,9 +299,13 @@ const metaContent = (html, attr, name) => (html.match(new RegExp(`<meta\\b[^>]*\
 
 // ---------- GEO I1 unit 2: Open Graph tags and the effective date on /privacy and /terms ----------
 // Effective is the date of the last change to the legal text: a72dc5f (2026-11-18) dropped the risk sections and domain names;
-// later commits touched only the repo links and the meta CSP; 2026-12-04 named Endurance Intelligence Ltd as operator and its contacts.
-// Update both fields whenever the policy or terms wording changes.
-const EFFECTIVE = { iso: "2026-12-04", shown: "4 December 2026" };
+// later commits touched only the repo links and the meta CSP; 2026-12-04 named Endurance Intelligence Ltd as operator and its contacts;
+// 2026-12-25 said in the terms that a read-only connection cannot change data.
+// Update a page's two fields whenever its wording changes.
+const EFFECTIVE = {
+  privacy: { iso: "2026-12-04", shown: "4 December 2026" },
+  terms: { iso: "2026-12-25", shown: "25 December 2026" },
+};
 const LEGAL_META = {
   privacy: { title: "Privacy policy · iBridge", description: "How iBridge handles your data: what it stores, what it can and cannot see, and how to delete it." },
   terms: { title: "Terms of use · iBridge", description: "The terms for using iBridge: your account, subscription and payment, fair use and what iBridge does not promise." },
@@ -318,9 +328,10 @@ function checkLegalMeta() {
     assert(metaContent(html, "name", "twitter:title") === want.title && metaContent(html, "name", "twitter:description") === want.description, `${name}: twitter:title and twitter:description`);
     assert(metaContent(html, "name", "twitter:image") === `${SITE_URL}/og.png`, `${name}: twitter:image`);
     // The visible date sits in the page head, under the heading, as a <time> element.
+    const effective = EFFECTIVE[name];
     const head = (html.match(/<header\b[^>]*class="[^"]*legal-head[^"]*"[\s\S]*?<\/header>/) || [""])[0];
-    assert(new RegExp(`<time datetime="${EFFECTIVE.iso}">${EFFECTIVE.shown}</time>`).test(head), `${name}: the page head must show <time datetime="${EFFECTIVE.iso}">${EFFECTIVE.shown}</time>`);
-    assert(visibleText(head).includes(`Effective ${EFFECTIVE.shown}`), `${name}: the visible text must read "Effective ${EFFECTIVE.shown}"`);
+    assert(new RegExp(`<time datetime="${effective.iso}">${effective.shown}</time>`).test(head), `${name}: the page head must show <time datetime="${effective.iso}">${effective.shown}</time>`);
+    assert(visibleText(head).includes(`Effective ${effective.shown}`), `${name}: the visible text must read "Effective ${effective.shown}"`);
   }
 }
 
@@ -401,6 +412,10 @@ function checkIcons() {
     const size = pngSize(join(PUBLIC, name));
     assert(size && size[0] === w && size[1] === h, `${name} must be a ${w}x${h} PNG (found ${size ? size.join("x") : "nothing"})`);
   }
+  // Browsers and crawlers ask for /favicon.ico whatever the page links.
+  const icoFile = join(PUBLIC, "favicon.ico");
+  const ico = existsSync(icoFile) ? readFileSync(icoFile) : Buffer.alloc(0);
+  assert(ico.length > 6 && ico.readUInt32LE(0) === 0x00010000 && ico.readUInt16LE(4) > 0, "favicon.ico must exist and be an icon file");
   const tag = (re) => (html.match(re) || [])[1] || "";
   const meta = (attr, name) => tag(new RegExp(`<meta\\b[^>]*\\b${attr}="${name}"[^>]*\\bcontent="([^"]*)"`)) || tag(new RegExp(`<meta\\b[^>]*\\bcontent="([^"]*)"[^>]*\\b${attr}="${name}"`));
   assert(/<link\b[^>]*rel="icon"[^>]*href="favicon\.svg"[^>]*type="image\/svg\+xml"/.test(html), "head must link favicon.svg");
@@ -409,10 +424,9 @@ function checkIcons() {
   const manifest = read(join(PUBLIC, "site.webmanifest"));
   assert(manifest.includes('"name": "iBridge"') && manifest.includes("icon-512.png"), "site.webmanifest must name iBridge and list icon-512.png");
   assert(tag(/<link\b[^>]*rel="canonical"[^>]*href="([^"]*)"/) === `${SITE_URL}/`, "canonical link must be https://ibridge.fyi/");
-  assert(tag(/<title>([^<]*)<\/title>/) === "iBridge · Connect iCloud to your AI assistant", "title must be 'iBridge · Connect iCloud to your AI assistant'");
   const desc = meta("name", "description");
   assert(desc === "iBridge lets Claude and other AI assistants read and manage your iCloud Mail, Calendar and Contacts.", "meta description must match the approved hero line");
-  assert(meta("property", "og:title") === "iBridge · Connect iCloud to your AI assistant", "og:title");
+  assert(meta("property", "og:title") === tag(/<title>([^<]*)<\/title>/), "og:title must equal the title");
   assert(desc !== "" && meta("property", "og:description") === desc, "og:description must equal the description");
   assert(meta("property", "og:type") === "website", "og:type must be website");
   assert(meta("property", "og:url") === `${SITE_URL}/`, "og:url");
@@ -547,6 +561,7 @@ async function checkRendered() {
     assert(res.status === 200 && res.headers.get("content-type").startsWith(type) && (await res.text()).startsWith(start), `${path} must answer 200 as ${type} and start with ${start}`);
   }
   await checkOgTile(browser, origin);
+  await checkNarrowHome(browser, origin);
   const viewports = [
     { width: 1440, height: 900, deviceScaleFactor: 1 },
     { width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true }, // device emulation: headless Chrome's window can't go this narrow
@@ -593,6 +608,7 @@ async function checkRendered() {
             });
             if (colours.label !== colours.tertiary) problems.push(`the "Listed on" label is ${colours.label}, not the tertiary text colour ${colours.tertiary}`);
             if (colours.label === colours.link) problems.push(`the "Listed on" label has the link colour ${colours.link}, so it reads as a fourth link`);
+            for (const p of await homeLayoutProblems(page, viewport.width)) problems.push(p);
           }
           for (const p of problems) fail(`${where}: ${p}`);
           if (label === "home" && viewport.width === 1440 && scheme === "light") await checkCopyButtons(page, browser, origin);
@@ -601,6 +617,104 @@ async function checkRendered() {
       }
     }
   } finally { await browser.close(); server.close(); }
+}
+
+// GEO I2: the rendered layout of the hero text and the facts list, measured in the browser at 390 and 1440 wide.
+async function homeLayoutProblems(page, width) {
+  const m = await page.evaluate(() => {
+    const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
+    const h1 = document.querySelector("h1");
+    const lede = document.querySelector(".hero .lede");
+    const rows = [...document.querySelectorAll("#facts dl > div")].map((row) => ({ dt: box(row.querySelector("dt")), dd: box(row.querySelector("dd")) }));
+    return {
+      h1: h1 && box(h1), lede: lede && box(lede), btn: box(document.querySelector(".hero .btn-row")),
+      rows,
+      code: [...document.querySelectorAll("#facts code")].map((c) => ({ text: c.textContent, ...box(c) })),
+      factsText: [...document.querySelectorAll("#facts h2, #facts dt, #facts dd")].map((e) => ({ text: e.textContent.trim().slice(0, 20), ...box(e) })),
+    };
+  });
+  const out = [];
+  if (!m.h1 || !m.lede) return ["the hero needs an h1 and a lede"];
+  if (m.h1.l < 0 || m.h1.r > width) out.push(`the h1 leaves the viewport (${Math.round(m.h1.l)} to ${Math.round(m.h1.r)} of ${width})`);
+  if (!(m.h1.b <= m.lede.t && m.lede.b <= m.btn.t)) out.push("the definition must sit between the h1 and the buttons");
+  if (m.rows.length === 0) out.push("no facts rows in the layout");
+  for (const [i, r] of m.rows.entries()) {
+    if (width >= 800) { if (!(r.dd.l >= r.dt.r && r.dd.t < r.dt.b + 40)) out.push(`facts row ${i + 1}: at ${width}px the label and its text must sit side by side`); }
+    else if (!(r.dd.t >= r.dt.b - 1)) out.push(`facts row ${i + 1}: at ${width}px the text must sit below its label`);
+    if (i > 0 && !(r.dt.t >= m.rows[i - 1].dd.b - 1)) out.push(`facts row ${i + 1}: rows overlap`);
+  }
+  for (const e of [...m.factsText, ...m.code]) if (e.l < 0 || e.r > width + 0.5) out.push(`facts text "${e.text}" leaves the viewport (${Math.round(e.l)} to ${Math.round(e.r)} of ${width})`);
+  // The FAQ, every answer open: each question is a 44px tap target and each answer fits the viewport.
+  const faq = await page.evaluate(() => {
+    const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: el.scrollWidth, c: el.clientWidth }; };
+    document.querySelectorAll("#faq details").forEach((d) => { d.open = true; });
+    return { items: [...document.querySelectorAll("#faq details")].map((d) => ({ q: d.querySelector("summary").textContent.trim(), summary: box(d.querySelector("summary")), answer: box(d.querySelector(".answer")) })) };
+  });
+  if (faq.items.length === 0) out.push("no FAQ items in the layout");
+  for (const [i, it] of faq.items.entries()) {
+    if (it.summary.b - it.summary.t < 44) out.push(`FAQ "${it.q}": the question is ${Math.round(it.summary.b - it.summary.t)}px tall, under the 44px tap target`);
+    if (it.answer.l < 0 || it.answer.r > width + 0.5 || it.answer.w > it.answer.c) out.push(`FAQ "${it.q}": the answer leaves the viewport or its box`);
+    if (!(it.answer.t >= it.summary.b - 1)) out.push(`FAQ "${it.q}": the answer must sit below its question`);
+    if (i > 0 && !(it.summary.t >= faq.items[i - 1].answer.b - 1)) out.push(`FAQ "${it.q}": overlaps the answer above`);
+  }
+  return out;
+}
+
+// On phone widths (320 to 430px), with the browser's default font at 16, 20, 24 and 32px (root font-size 100% to 200%):
+// the standalone security-model link is a 44px tap target that overlaps no other link, and each command in the facts
+// list wraps only at spaces (never inside a flag or a word) without running past the 16px content edge. The page never
+// scrolls sideways. Widths are compared with the viewport that was set: under mobile emulation window.innerWidth grows
+// with overflowing content. Measured
+// from laid-out boxes and line breaks: a command's rendered lines, joined by single spaces, must give it back.
+async function checkNarrowHome(browser, origin) {
+  for (const scheme of ["light", "dark"]) {
+    const page = await browser.newPage();
+    await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: scheme }]);
+    await page.setViewport({ width: 375, height: 812, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+    await page.goto(`${origin}/`, { waitUntil: "networkidle0" });
+    for (const percent of [100, 125, 150, 200]) {
+      for (const width of [320, 360, 375, 390, 414, 430]) {
+        const where = `home ${scheme} ${width}px, ${percent * 0.16}px default font`;
+        await page.setViewport({ width, height: 812, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+        await page.evaluate((p) => { document.documentElement.style.fontSize = `${p}%`; }, percent);
+        const m = await page.evaluate((href) => {
+          document.querySelectorAll("#faq details").forEach((d) => { d.open = true; });
+          const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
+          const link = document.querySelector(`#faq .answer a[href="${href}"]`);
+          // The text of each rendered line of a command, from where every character lands.
+          const linesOf = (code) => {
+            const lines = [];
+            const range = document.createRange();
+            let top = null;
+            const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+            for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+              for (let i = 0; i < n.length; i++) {
+                range.setStart(n, i); range.setEnd(n, i + 1);
+                const rect = range.getClientRects()[0];
+                if (!rect) continue;
+                if (top === null || Math.abs(rect.top - top) > 2) { lines.push(""); top = rect.top; }
+                lines[lines.length - 1] += n.data[i];
+              }
+            }
+            return lines.map((l) => l.trim());
+          };
+          const codes = [...document.querySelectorAll("#facts code")].map((c) => ({ command: c.textContent, lines: linesOf(c), ...box(c) }));
+          const rest = [...document.querySelectorAll("#faq a, #faq summary")].filter((e) => e !== link).map(box);
+          return { link: box(link), rest, codes, scroll: document.documentElement.scrollWidth };
+        }, SECURITY_MODEL);
+        const h = m.link.b - m.link.t;
+        if (h < 44 - 0.5) fail(`${where}: the security-model link is ${Math.round(h)}px tall, under the 44px tap target`);
+        for (const o of m.rest) if (o.l < m.link.r && m.link.l < o.r && o.t < m.link.b - 0.5 && m.link.t < o.b - 0.5) fail(`${where}: the security-model link overlaps another tap target`);
+        if (m.codes.length === 0) fail(`${where}: no command in the facts list`);
+        for (const c of m.codes) {
+          if (c.lines.join(" ") !== c.command) fail(`${where}: a facts command breaks inside a flag or word: ${JSON.stringify(c.lines)}`);
+          if (c.l < 0 || c.r > width - 16 + 0.5) fail(`${where}: "${c.command}" runs past the 16px content edge (${Math.round(c.l)} to ${Math.round(c.r)} of ${width})`);
+        }
+        if (m.scroll > width) fail(`${where}: the page scrolls sideways (${m.scroll}px wide)`);
+      }
+    }
+    await page.close();
+  }
 }
 
 // The tile border on the Open Graph card is a hairline like the other icon sizes, not scaled up with the tile.

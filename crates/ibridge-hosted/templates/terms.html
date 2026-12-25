@@ -1,5 +1,7 @@
 {% extends "base.html" %}
 {% block robots %}{% endblock %}
+{% block canonical %}{% if let Some(href) = canonical %}
+<link rel="canonical" href="{{ href }}">{% endif %}{% endblock %}
 {% block layout %}layout-narrow{% endblock %}
 {% block panel %}panel--prose{% endblock %}
 {% block title %}Terms of use{% endblock %}

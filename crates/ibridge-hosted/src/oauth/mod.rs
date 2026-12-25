@@ -158,7 +158,8 @@ impl OAuthConfig {
     }
 
     /// Sends a browser that opens `/mcp` to `url`, the product home page, with a
-    /// redirect and no credentials. Unset, everything keeps today's challenge.
+    /// redirect and no credentials. The public pages also name it to search engines (see
+    /// `pages::landing`). Unset, everything keeps today's challenge and pages.
     #[must_use]
     pub fn home_url(mut self, url: Url) -> Self {
         self.home_url = Some(url);

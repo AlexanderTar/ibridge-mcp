@@ -47,11 +47,34 @@ impl<C: Connect> ImapPool<C> {
 
 /// The mailbox with `role`. A SPECIAL-USE mailbox wins over a user folder that only shares
 /// the name.
-pub(super) fn with_role(mailboxes: &[ListedMailbox], role: MailboxRole) -> Option<&ListedMailbox> {
+fn with_role(mailboxes: &[ListedMailbox], role: MailboxRole) -> Option<&ListedMailbox> {
     mailboxes
         .iter()
         .find(|mailbox| mailbox.role == role && mailbox.special_use)
         .or_else(|| mailboxes.iter().find(|mailbox| mailbox.role == role))
+}
+
+/// The path of the mailbox with `role`, from one `LIST` on `lease`: the counts that a
+/// `STATUS` per mailbox reads say nothing about roles. Hands the lease back for the next
+/// command, or settles it with the failure.
+///
+/// # Errors
+///
+/// Returns [`CoreError::NotFound`] when no mailbox has `role`, and the listing's own error
+/// when it fails.
+pub(super) async fn lease_with_role_path<C: Connect>(
+    mut lease: Lease<'_, C>,
+    role: MailboxRole,
+) -> Result<(Lease<'_, C>, MailboxPath), CoreError> {
+    let found = list_paths(&mut lease).await.and_then(|mailboxes| {
+        with_role(&mailboxes, role)
+            .map(|mailbox| mailbox.path.clone())
+            .ok_or(CoreError::NotFound)
+    });
+    match found {
+        Ok(path) => Ok((lease, path)),
+        Err(error) => lease.settle(Err(error)),
+    }
 }
 
 /// The role a well-known nickname stands for, in any case: what callers write for
@@ -176,9 +199,7 @@ async fn list_paths<C: Connect>(lease: &mut Lease<'_, C>) -> Result<Vec<ListedMa
 }
 
 /// LIST plus a STATUS per mailbox for its counts.
-pub(super) async fn list_with<C: Connect>(
-    lease: &mut Lease<'_, C>,
-) -> Result<Vec<ListedMailbox>, CoreError> {
+async fn list_with<C: Connect>(lease: &mut Lease<'_, C>) -> Result<Vec<ListedMailbox>, CoreError> {
     let mut mailboxes = list_paths(lease).await?;
     for mailbox in &mut mailboxes {
         let Some(session) = lease.session_mut() else {

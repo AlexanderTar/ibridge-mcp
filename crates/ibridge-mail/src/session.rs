@@ -355,10 +355,20 @@ mod tests {
         (fake, capture, MailSession::new(imap, smtp))
     }
 
+    /// Finding a mailbox by role takes the `LIST` alone: no `STATUS` round trip per mailbox.
+    fn assert_no_counting(fake: &FakeImap) {
+        let commands = fake.commands();
+        assert!(
+            !commands.contains(&"STATUS"),
+            "finding a mailbox by role counts no messages, commands {commands:?}"
+        );
+    }
+
     #[tokio::test]
     async fn send_appends_to_sent_messages() {
         let (fake, capture, session) = session().await;
         let outcome = session.send(&draft()).await.expect("send");
+        assert_no_counting(&fake);
         assert!(
             matches!(outcome.copy, SentCopy::Saved(_)),
             "got {:?}",
@@ -839,6 +849,7 @@ mod tests {
     async fn create_draft_appends_with_draft_flag() {
         let (fake, _capture, session) = session().await;
         session.create_draft(&draft()).await.expect("draft");
+        assert_no_counting(&fake);
         let copies = fake.appended();
         assert_eq!(copies.len(), 1, "a draft is one append");
         assert_eq!(copies[0].mailbox, "Drafts", "drafts are appended to Drafts");
@@ -941,6 +952,7 @@ mod tests {
             .move_to_role(&message(4), MailboxRole::Trash)
             .await
             .expect("move to trash");
+        assert_no_counting(&fake);
         assert!(
             fake.lines()
                 .iter()

@@ -14,8 +14,8 @@ use ibridge_core::{
 use tokio::io::AsyncWriteExt;
 use tokio::time::{Instant, timeout_at};
 
-use super::mailbox::{list_with, resolve_listed, with_role};
-use super::pool::{Connect, ImapPool, done_status, map_command};
+use super::mailbox::{lease_with_role_path, resolve_listed};
+use super::pool::{Connect, ImapPool, Lease, done_status, map_command};
 
 impl<C: Connect> ImapPool<C> {
     /// Appends `bytes` to the mailbox with `role`.
@@ -47,12 +47,13 @@ impl<C: Connect> ImapPool<C> {
     /// There is one `APPEND` at most: a second one could save a second copy.
     pub(crate) async fn save_sent(&self, bytes: &[u8], limit: Duration) -> SentCopy {
         let deadline = Instant::now() + limit;
-        let path = match self.sent_path(deadline).await {
-            Ok(path) => path,
+        let lease = match within(deadline, CopyStep::Connection, self.checkout()).await {
+            Ok(lease) => lease,
             Err(failure) => return SentCopy::NotSaved(failure),
         };
-        let mut lease = match within(deadline, CopyStep::Connection, self.checkout()).await {
-            Ok(lease) => lease,
+        let lookup = lease_with_role_path(lease, MailboxRole::Sent);
+        let (mut lease, path) = match within(deadline, CopyStep::MailboxLookup, lookup).await {
+            Ok(found) => found,
             Err(failure) => return SentCopy::NotSaved(failure),
         };
         // Set before the first byte of the literal. From then on only the server's answer says
@@ -86,29 +87,6 @@ impl<C: Connect> ImapPool<C> {
         } else {
             SentCopy::Unknown(failure)
         }
-    }
-
-    /// The path of the Sent mailbox, with the connection and the listing timed apart so a
-    /// failure names the one that fell short.
-    async fn sent_path(&self, deadline: Instant) -> Result<MailboxPath, CopyFailure> {
-        let step = CopyStep::MailboxLookup;
-        let mut lease = within(deadline, CopyStep::Connection, self.checkout()).await?;
-        let listed = timeout_at(deadline, list_with(&mut lease))
-            .await
-            .map_err(|_| CopyFailure {
-                step,
-                kind: TIMED_OUT,
-            })?;
-        let mailboxes = lease.settle(listed).map_err(|error| CopyFailure {
-            step,
-            kind: error.kind(),
-        })?;
-        with_role(&mailboxes, MailboxRole::Sent)
-            .map(|mailbox| mailbox.path.clone())
-            .ok_or_else(|| CopyFailure {
-                step,
-                kind: CoreError::NotFound.kind(),
-            })
     }
 
     /// Moves `id` into `destination`. `UID MOVE` is tried first. A rejection falls
@@ -184,14 +162,13 @@ async fn path_for_role<C: Connect>(
     pool: &ImapPool<C>,
     role: MailboxRole,
 ) -> Result<MailboxPath, CoreError> {
-    let mailboxes = pool.listed().await?;
-    with_role(&mailboxes, role)
-        .map(|mailbox| mailbox.path.clone())
-        .ok_or(CoreError::NotFound)
+    let lease = pool.checkout().await?;
+    let (lease, path) = lease_with_role_path(lease, role).await?;
+    lease.settle(Ok(path))
 }
 
 async fn append_on<C: Connect>(
-    lease: &mut super::pool::Lease<'_, C>,
+    lease: &mut Lease<'_, C>,
     mailbox: &str,
     flags: Option<&str>,
     bytes: &[u8],
@@ -304,7 +281,7 @@ fn message_id(mailbox: &str, validity: u32, uid: u32) -> Result<MessageId, CoreE
 }
 
 async fn move_on<C: Connect>(
-    lease: &mut super::pool::Lease<'_, C>,
+    lease: &mut Lease<'_, C>,
     id: &MessageId,
     destination: &MailboxPath,
 ) -> Result<(), CoreError> {
@@ -330,7 +307,7 @@ async fn move_on<C: Connect>(
 /// `UID MOVE`, or when that is refused `UID COPY`, `UID STORE` of `\Deleted` and `UID EXPUNGE`.
 /// A refusal of both the move and the copy leaves the message where it was.
 async fn transfer<C: Connect>(
-    lease: &mut super::pool::Lease<'_, C>,
+    lease: &mut Lease<'_, C>,
     uid: u32,
     destination: &MailboxPath,
 ) -> Result<(), CoreError> {
@@ -354,7 +331,7 @@ async fn transfer<C: Connect>(
 }
 
 async fn store_on<C: Connect>(
-    lease: &mut super::pool::Lease<'_, C>,
+    lease: &mut Lease<'_, C>,
     id: &MessageId,
     flags: &FlagChange,
 ) -> Result<(), CoreError> {

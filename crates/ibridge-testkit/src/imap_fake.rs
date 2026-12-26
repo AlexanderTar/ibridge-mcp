@@ -78,6 +78,11 @@ pub struct FakeScript {
     pub reject_uid_move: bool,
     /// `APPEND` is rejected.
     pub fail_append: bool,
+    /// `APPEND` stores the message and answers `OK` with no `APPENDUID`.
+    pub append_without_uid: bool,
+    /// The server reads the `APPEND` command and never asks for its literal, so none of the
+    /// message reaches it. The command is recorded in [`FakeImap::commands`] first.
+    pub stall_before_literal: bool,
     /// A user folder named `Archive` is listed before the `\Archive` mailbox.
     pub archive_name_shadow: bool,
     /// Inbox UIDs 60 and 61 are fixture-recorder markers: their subjects start with `[ibridge-fixture]`.
@@ -112,6 +117,9 @@ pub struct FakeScript {
     /// The server reads this command (`APPEND`, `SEARCH`, ...) and then never answers it, and
     /// keeps the connection open. The command is recorded in [`FakeImap::commands`] first.
     pub stall_on: Option<&'static str>,
+    /// Like [`FakeScript::stall_on`], on the first connection only: a connection that has
+    /// gone silent while every later one is healthy.
+    pub stall_first_connection_on: Option<&'static str>,
 }
 
 /// The text of a refusal from [`FakeScript::refuse`]. A client must never pass it on.
@@ -266,10 +274,15 @@ async fn serve(
     script: FakeScript,
     observed: Arc<Mutex<Observed>>,
 ) -> io::Result<()> {
-    {
+    let first_connection = {
         let mut observed = observed.lock().expect("observed lock");
         observed.connections += 1;
-    }
+        observed.connections == 1
+    };
+    let silent_on = script
+        .stall_first_connection_on
+        .filter(|_| first_connection)
+        .or(script.stall_on);
     stream.write_all(&greeting()).await?;
     stream.flush().await?;
 
@@ -299,7 +312,7 @@ async fn serve(
                     &mut next_uid,
                     &observed,
                 );
-                if script.stall_on == Some(command.name()) {
+                if silent_on == Some(command.name()) {
                     std::future::pending::<()>().await;
                 }
                 buf.drain(..consumed);
@@ -307,6 +320,14 @@ async fn serve(
             }
             Err(CommandDecodeError::Incomplete) => None,
             Err(CommandDecodeError::LiteralFound { mode, .. }) => {
+                if script.stall_before_literal && buf.windows(8).any(|part| part == b" APPEND ") {
+                    observed
+                        .lock()
+                        .expect("observed lock")
+                        .commands
+                        .push("APPEND");
+                    std::future::pending::<()>().await;
+                }
                 if mode == LiteralMode::Sync && !literal_acked {
                     stream.write_all(b"+ go\r\n").await?;
                     stream.flush().await?;
@@ -426,7 +447,13 @@ fn command_reply(
     } else {
         let mut reply = appended_uid.map_or_else(
             || encode_reply(command, script, selected),
-            |uid| append_ok(&command.tag, script.uid_validity.unwrap_or(1), uid),
+            |uid| {
+                if script.append_without_uid {
+                    format!("{} OK appended\r\n", command.tag.inner()).into_bytes()
+                } else {
+                    append_ok(&command.tag, script.uid_validity.unwrap_or(1), uid)
+                }
+            },
         );
         if corrupt_list_now {
             reply.splice(0..0, b"* LIST !!!\r\n".iter().copied());

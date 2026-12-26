@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Every failed tool call leaves one log event with the tool and the kind of failure, and
-//! nothing the caller or the server said. A real client talks to the server through an
+//! Every failed tool call leaves one log event with the tool and the kind of failure, and so
+//! does every accepted send whose Sent copy was not confirmed. Neither holds anything the
+//! caller or the server said. A real client talks to the server through an
 //! in-memory transport; the tests run on one thread, so a thread-local subscriber sees the
 //! server task's events.
 
@@ -10,11 +11,12 @@ mod capture;
 use std::sync::Arc;
 
 use ibridge_core::{
-    AppleId, CoreError, Draft, FlagChange, MailSearch, Mailbox, MessageId, Uid, encode,
+    AppleId, CopyFailure, CopyStep, CoreError, Draft, FlagChange, MailSearch, Mailbox, MessageId,
+    SentCopy, Uid, UnsubscribeMethod, encode,
 };
 use ibridge_server::{
     AccountSnapshot, IbridgeServer, MailApi, MailBody, MailDest, MailHitPage, MailPart, SentMail,
-    ServiceStatus,
+    ServiceStatus, Unsubscribed,
 };
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
@@ -24,8 +26,22 @@ use tracing_subscriber::layer::SubscriberExt as _;
 
 use crate::capture::{Capture, Logged};
 
-/// A backend whose every call fails with one error.
-struct Failing(CoreError);
+/// A backend whose every call fails with one error. When `sent_copy` is set, a send and an
+/// unsubscribe email are accepted instead, and the Sent copy ends that way.
+struct Failing {
+    error: CoreError,
+    sent_copy: Option<SentCopy>,
+}
+
+impl Failing {
+    fn accept(&self) -> Result<SentMail, CoreError> {
+        let copy = self.sent_copy.clone().ok_or_else(|| self.error.clone())?;
+        Ok(SentMail {
+            message_id: "<transmitted-id@ibridge>".to_owned(),
+            copy,
+        })
+    }
+}
 
 #[expect(
     clippy::unused_async_trait_impl,
@@ -33,13 +49,13 @@ struct Failing(CoreError);
 )]
 impl MailApi for Failing {
     async fn list_mailboxes(&self) -> Result<Vec<Mailbox>, CoreError> {
-        Err(self.0.clone())
+        Err(self.error.clone())
     }
     async fn search(&self, _query: &MailSearch) -> Result<MailHitPage, CoreError> {
-        Err(self.0.clone())
+        Err(self.error.clone())
     }
     async fn get_message(&self, _id: &MessageId, _offset: usize) -> Result<MailBody, CoreError> {
-        Err(self.0.clone())
+        Err(self.error.clone())
     }
     async fn get_attachment(
         &self,
@@ -48,23 +64,30 @@ impl MailApi for Failing {
         _offset: usize,
         _read: ibridge_core::AttachmentRead,
     ) -> Result<MailPart, CoreError> {
-        Err(self.0.clone())
+        Err(self.error.clone())
     }
     async fn create_draft(&self, _draft: &Draft) -> Result<MessageId, CoreError> {
-        Err(self.0.clone())
+        Err(self.error.clone())
     }
     async fn send(&self, _draft: &Draft) -> Result<SentMail, CoreError> {
-        Err(self.0.clone())
+        self.accept()
+    }
+    async fn unsubscribe(
+        &self,
+        _id: &MessageId,
+        _method: Option<UnsubscribeMethod>,
+    ) -> Result<Unsubscribed, CoreError> {
+        self.accept().map(Unsubscribed::Emailed)
     }
     async fn move_message(
         &self,
         _id: &MessageId,
         _destination: &MailDest,
     ) -> Result<(), CoreError> {
-        Err(self.0.clone())
+        Err(self.error.clone())
     }
     async fn set_flags(&self, _id: &MessageId, _flags: &FlagChange) -> Result<(), CoreError> {
-        Err(self.0.clone())
+        Err(self.error.clone())
     }
 }
 
@@ -88,7 +111,14 @@ async fn connect(error: CoreError) -> Client {
 }
 
 async fn connect_as(account: AccountSnapshot, error: CoreError) -> Client {
-    let server = IbridgeServer::read_write(account, Arc::new(Failing(error)));
+    let backend = Failing {
+        error,
+        sent_copy: None,
+    };
+    serve(IbridgeServer::read_write(account, Arc::new(backend))).await
+}
+
+async fn serve(server: IbridgeServer<Failing>) -> Client {
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
         let running = server.serve(server_io).await.expect("server starts");
@@ -299,4 +329,117 @@ async fn a_failure_names_the_account_and_the_arguments_that_were_set() {
             "{secret} reached the log: {everything}"
         );
     }
+}
+
+#[tokio::test]
+async fn an_unconfirmed_sent_copy_logs_one_event_that_says_where_it_fell_short() {
+    let failed = |step, kind| CopyFailure { step, kind };
+    let message = serde_json::json!({
+        "to": ["private-person@example.com"],
+        "subject": "salary-subject-line",
+        "body": "hunter2-in-the-body",
+    });
+    let newsletter = serde_json::json!({ "id": encode(&MessageId {
+        mailbox: ibridge_core::MailboxPath::try_from("INBOX").expect("mailbox"),
+        validity: ibridge_core::UidValidity::try_from(7).expect("validity"),
+        uid: Uid::try_from(9).expect("uid"),
+    }) });
+    let cases = [
+        (
+            "mail_send",
+            &message,
+            SentCopy::NotSaved(failed(CopyStep::MailboxLookup, "timed_out")),
+            ["not_saved", "mailbox_lookup", "timed_out"],
+        ),
+        (
+            "mail_send",
+            &message,
+            SentCopy::Unknown(failed(CopyStep::Append, "network")),
+            ["unknown", "append", "network"],
+        ),
+        (
+            "mail_unsubscribe",
+            &newsletter,
+            SentCopy::SavedWithoutId(failed(CopyStep::Append, "protocol")),
+            ["saved_without_id", "append", "protocol"],
+        ),
+    ];
+    for (tool, arguments, sent_copy, [outcome, step, kind]) in cases {
+        let capture = Capture::default();
+        let _guard =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(capture.clone()));
+        let backend = Failing {
+            error: CoreError::Network,
+            sent_copy: Some(sent_copy),
+        };
+        let server = IbridgeServer::read_write(account(), Arc::new(backend))
+            .with_log_ref("account-reference-7");
+        let client = serve(server).await;
+        let result = call(&client, tool, arguments.clone())
+            .await
+            .expect("an accepted send is a result");
+        assert_eq!(result.is_error, Some(false), "{outcome}: {result:?}");
+
+        let logged = failures(&capture);
+        assert_eq!(logged.len(), 1, "{outcome}: one event, got {logged:?}");
+        assert_eq!(logged[0].level, Level::WARN);
+        let fields: Vec<(&str, &str)> = logged[0]
+            .fields
+            .iter()
+            .filter(|(name, _)| *name != "message")
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("account", "account-reference-7"),
+                ("kind", kind),
+                ("sent_copy", outcome),
+                ("step", step),
+                ("tool", tool),
+            ],
+            "{outcome}: these fields and no others"
+        );
+        let everything = format!("{:?}", capture.events());
+        for secret in [
+            "private-person",
+            "salary-subject-line",
+            "hunter2",
+            "transmitted-id",
+            "icloud.com",
+        ] {
+            assert!(
+                !everything.contains(secret),
+                "{secret} reached the log: {everything}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_saved_sent_copy_logs_nothing() {
+    let capture = Capture::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(capture.clone()));
+    let backend = Failing {
+        error: CoreError::Network,
+        sent_copy: Some(SentCopy::Saved(MessageId {
+            mailbox: ibridge_core::MailboxPath::try_from("Sent Messages").expect("mailbox"),
+            validity: ibridge_core::UidValidity::try_from(7).expect("validity"),
+            uid: Uid::try_from(9).expect("uid"),
+        })),
+    };
+    let client = serve(IbridgeServer::read_write(account(), Arc::new(backend))).await;
+    call(
+        &client,
+        "mail_send",
+        serde_json::json!({ "to": ["bob@example.com"], "subject": "Hi", "body": "Hello" }),
+    )
+    .await
+    .expect("sent");
+    assert!(
+        failures(&capture).is_empty(),
+        "nothing to report: {:?}",
+        capture.events()
+    );
 }

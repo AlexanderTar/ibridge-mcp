@@ -6,8 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `mail_send` and the mailto route of `mail_unsubscribe` say what happened to an accepted message. `delivery` is `accepted`: iCloud's mail server took it, which is not proof that it reached the recipient's inbox. `sent_copy` says what became of the copy in Sent Messages: `saved`, `saved_without_id` (the server gave no id for it), `not_saved`, or `unknown` (the server went quiet or away once the message could have reached it). `message_id` is the `Message-ID` header of the message that was sent. `id` and `warning` keep their meaning, and `warning` now names the case and says not to send the message again. A `one_click` or `link_only` unsubscribe has null in the new fields.
+- A Sent copy that is not confirmed logs one `warn` event, `sent copy not confirmed`, with the tool, the account reference, the outcome, the step that fell short (`mailbox_lookup`, `connection` or `append`) and the kind of failure. Nothing from the message is on it.
+
 ### Changed
 
+- Saving the Sent copy of a sent message, saving a draft and moving a message to a role such as Trash now find that mailbox from the list of mailbox names alone. They used to count the messages in every mailbox first, one request each, and inside the 8 seconds a Sent copy has. `mail_list_mailboxes` still returns the counts.
+- An idle iCloud mail connection is now given 2 seconds to answer its check before it is reused. A connection that had died without closing could leave the check waiting until the whole call ran out of time, including the 8 seconds for saving the Sent copy, although a fresh sign-in would have worked. It is now dropped and the server signs in again. This covers every mail tool.
 - ibridge.fyi answers `/favicon.ico` with the iBridge icon instead of a 404.
 - With `IBRIDGE_HOME_URL` set, the hosted server's `/` and `/terms` name the matching page on that site as their canonical address, and `/privacy` is marked `noindex`, so search engines do not list the same pages twice. Unset, the pages are unchanged.
 - ibridge.fyi says it is an iCloud MCP server in its title and heading, lists the facts (tools, protocols, sign-in, read-only mode, install) and answers more questions in its FAQ, which the README repeats.

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use ibridge_core::{
-    CoreError, Draft, FlagChange, MailboxPath, MailboxRole, MessageId, OneClickFailure,
+    CoreError, Draft, FlagChange, MailboxPath, MailboxRole, MessageId, OneClickFailure, SentCopy,
     Unsubscribe, UnsubscribeMail, UnsubscribeMethod,
 };
 
@@ -18,10 +18,10 @@ use crate::smtp::{OutgoingMail, SENT_APPEND_TIMEOUT, SmtpClient};
 /// A send that SMTP accepted.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SendOutcome {
-    /// Id of the copy in Sent Messages.
-    ///
-    /// `None` when the message was delivered and the Sent append failed or timed out.
-    pub id: Option<MessageId>,
+    /// The `Message-ID` header of the transmitted message, angle brackets included.
+    pub message_id: String,
+    /// What became of the copy in Sent Messages.
+    pub copy: SentCopy,
 }
 
 /// Subject of an unsubscribe email whose mailto names none.
@@ -143,8 +143,8 @@ impl<C: Connect> MailSession<C> {
 
     /// Sends `draft` and appends the same MIME to Sent Messages.
     ///
-    /// SMTP acceptance is success. A failed Sent append, or one still running after
-    /// [`SENT_APPEND_TIMEOUT`], is logged and returned as [`SendOutcome::id`] `None`, so a
+    /// SMTP acceptance is success. A copy that is not confirmed within
+    /// [`SENT_APPEND_TIMEOUT`] is returned in [`SendOutcome::copy`], not as an error, so a
     /// retry does not send the message again. The connection that stalled is dropped.
     ///
     /// # Errors
@@ -158,10 +158,10 @@ impl<C: Connect> MailSession<C> {
     pub async fn send(&self, draft: &Draft) -> Result<SendOutcome, CoreError> {
         let mail = self.outgoing(draft).await?;
         let reservation = self.sends.admit(draft.to.len())?;
-        let bytes = match self.smtp.transmit(&mail).await {
-            Ok(bytes) => {
+        let sent = match self.smtp.transmit(&mail).await {
+            Ok(sent) => {
                 reservation.commit();
-                bytes
+                sent
             }
             Err(error) => {
                 // A message that may have been delivered counts. A refusal does not.
@@ -171,27 +171,11 @@ impl<C: Connect> MailSession<C> {
                 return Err(error);
             }
         };
-        // Dropping the append drops its lease, and a dropped lease is never reused: a timed-out
-        // command leaves the stream in the middle of a reply.
-        let appended = tokio::time::timeout(
-            SENT_APPEND_TIMEOUT,
-            self.imap.append(MailboxRole::Sent, None, &bytes),
-        )
-        .await;
-        match appended {
-            Ok(Ok(id)) => Ok(SendOutcome { id: Some(id) }),
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "sent message was not copied to Sent Messages");
-                Ok(SendOutcome { id: None })
-            }
-            Err(_) => {
-                tracing::warn!(
-                    timeout_secs = SENT_APPEND_TIMEOUT.as_secs(),
-                    "saving the sent message to Sent Messages timed out"
-                );
-                Ok(SendOutcome { id: None })
-            }
-        }
+        let copy = self.imap.save_sent(&sent.bytes, SENT_APPEND_TIMEOUT).await;
+        Ok(SendOutcome {
+            message_id: sent.message_id,
+            copy,
+        })
     }
 
     /// Unsubscribes from the sender of `id`, by the best route its headers offer, or by
@@ -201,8 +185,8 @@ impl<C: Connect> MailSession<C> {
     /// [`UnsubscribeOutcome::MethodNotOffered`]. It never carries an address or link: the
     /// address, subject and body come from the message's own `List-Unsubscribe` header
     /// and from nowhere else. A mailto is sent like any message: it counts against the send
-    /// caps, goes out from the account's address, and a copy is saved to Sent Messages (a
-    /// failed copy is logged, as for [`MailSession::send`]). When the message offers
+    /// caps, goes out from the account's address, and a copy is saved to Sent Messages (the
+    /// outcome says what became of it, as for [`MailSession::send`]). When the message offers
     /// RFC 8058 one-click, that wins: an `https` POST with no credentials, and a failure
     /// is reported, never retried by mail. A message that offers only web links returns
     /// them and sends nothing.
@@ -268,9 +252,9 @@ impl<C: Connect> MailSession<C> {
     /// Returns [`CoreError`] when the parent cannot be read or the append fails.
     pub async fn create_draft(&self, draft: &Draft) -> Result<MessageId, CoreError> {
         let mail = self.outgoing(draft).await?;
-        let bytes = crate::smtp::build_message(&mail)?;
+        let message = crate::smtp::build_message(&mail)?;
         self.imap
-            .append(MailboxRole::Drafts, Some(r"(\Draft)"), &bytes)
+            .append(MailboxRole::Drafts, Some(r"(\Draft)"), &message.bytes)
             .await
     }
 
@@ -333,8 +317,8 @@ mod tests {
 
     use ibridge_auth::Credentials;
     use ibridge_core::{
-        AppleId, CoreError, Draft, FlagChange, MailboxPath, MailboxRole, MessageId, Uid,
-        UidValidity,
+        AppleId, CopyFailure, CopyStep, CoreError, Draft, FlagChange, MailboxPath, MailboxRole,
+        MessageId, SentCopy, Uid, UidValidity,
     };
     use ibridge_testkit::imap_fake::{FakeImap, FakeScript};
 
@@ -342,7 +326,7 @@ mod tests {
     use ibridge_testkit::tls_fake::{TlsFake, TlsReply};
 
     use super::SENT_APPEND_TIMEOUT;
-    use super::{MailSession, UnsubscribeOutcome};
+    use super::{MailSession, SendOutcome, UnsubscribeOutcome};
     use crate::imap::ImapPool;
     use crate::smtp::SmtpClient;
     use crate::smtp::tests::{Fault, SmtpCapture};
@@ -371,10 +355,27 @@ mod tests {
         (fake, capture, MailSession::new(imap, smtp))
     }
 
+    /// Finding a mailbox by role takes the `LIST` alone: no `STATUS` round trip per mailbox.
+    fn assert_no_counting(fake: &FakeImap) {
+        let commands = fake.commands();
+        assert!(
+            !commands.contains(&"STATUS"),
+            "finding a mailbox by role counts no messages, commands {commands:?}"
+        );
+    }
+
     #[tokio::test]
     async fn send_appends_to_sent_messages() {
         let (fake, capture, session) = session().await;
-        session.send(&draft()).await.expect("send");
+        let outcome = session.send(&draft()).await.expect("send");
+        assert_no_counting(&fake);
+        assert!(
+            matches!(outcome.copy, SentCopy::Saved(_)),
+            "got {:?}",
+            outcome.copy
+        );
+        assert_eq!(outcome.message_id, header_message_id(&capture.message()));
+        assert_eq!(capture.deliveries(), 1, "one email");
         let copies = fake.appended();
         assert_eq!(copies.len(), 1, "send appends one copy");
         assert_eq!(
@@ -413,7 +414,7 @@ mod tests {
             .await
             .expect("unsubscribe");
         assert!(
-            matches!(&outcome, UnsubscribeOutcome::Emailed(sent) if sent.id.is_some()),
+            matches!(&outcome, UnsubscribeOutcome::Emailed(sent) if sent.copy.id().is_some()),
             "a mailto is emailed and the Sent copy is saved, got {outcome:?}"
         );
         assert_eq!(capture.rcpts(), vec!["unsub@example.com".to_owned()]);
@@ -614,7 +615,7 @@ mod tests {
         };
         let (outcome, ()) = tokio::join!(send, freeze);
         let outcome = outcome.expect("the server accepted the message");
-        assert!(outcome.id.is_some(), "the Sent copy was saved");
+        assert!(outcome.copy.id().is_some(), "the Sent copy was saved");
         assert_eq!(fake.appended().len(), 1, "one copy in Sent Messages");
     }
 
@@ -693,7 +694,7 @@ mod tests {
             .await
             .expect("unsubscribe");
         assert!(
-            matches!(&outcome, UnsubscribeOutcome::Emailed(sent) if sent.id.is_some()),
+            matches!(&outcome, UnsubscribeOutcome::Emailed(sent) if sent.copy.id().is_some()),
             "the mailto is emailed and the Sent copy is saved, got {outcome:?}"
         );
         assert_eq!(
@@ -848,6 +849,7 @@ mod tests {
     async fn create_draft_appends_with_draft_flag() {
         let (fake, _capture, session) = session().await;
         session.create_draft(&draft()).await.expect("draft");
+        assert_no_counting(&fake);
         let copies = fake.appended();
         assert_eq!(copies.len(), 1, "a draft is one append");
         assert_eq!(copies[0].mailbox, "Drafts", "drafts are appended to Drafts");
@@ -950,6 +952,7 @@ mod tests {
             .move_to_role(&message(4), MailboxRole::Trash)
             .await
             .expect("move to trash");
+        assert_no_counting(&fake);
         assert!(
             fake.lines()
                 .iter()
@@ -1041,26 +1044,171 @@ mod tests {
         assert_eq!(fake.appended().len(), 21, "the later send is appended");
     }
 
+    /// The `Message-ID` header of a transmitted message.
+    fn header_message_id(message: &str) -> String {
+        message
+            .lines()
+            .find_map(|line| line.strip_prefix("Message-ID: "))
+            .expect("the message has a Message-ID")
+            .to_owned()
+    }
+
+    /// Sends one message over an IMAP server that behaves as `script`. `stalls_on` is the
+    /// command the server never finishes: the clock stops once the server holds it.
+    async fn send_over(
+        script: FakeScript,
+        stalls_on: Option<&str>,
+    ) -> (FakeImap, SmtpCapture, SendOutcome) {
+        let capture = SmtpCapture::start().await;
+        let fake = FakeImap::spawn(script);
+        let imap = ImapPool::new(credentials(), fake.clone());
+        let smtp = SmtpClient::plain(credentials(), capture.host(), capture.port())
+            .expect("loopback host is allowed");
+        let session = MailSession::new(imap, smtp);
+        let message = draft();
+        let freeze = async {
+            if let Some(command) = stalls_on {
+                while !fake.commands().contains(&command) {
+                    tokio::task::yield_now().await;
+                }
+                tokio::time::pause();
+            }
+        };
+        let (outcome, ()) = tokio::join!(session.send(&message), freeze);
+        if stalls_on.is_some() {
+            tokio::time::resume();
+        }
+        let outcome = outcome.expect("SMTP accepted the message, so the send succeeded");
+        (fake, capture, outcome)
+    }
+
     #[tokio::test]
-    async fn send_reports_success_when_sent_append_fails() {
+    async fn send_says_what_became_of_an_unconfirmed_sent_copy() {
+        use CopyStep::{Append, Connection, MailboxLookup};
+        let failed = |step, kind| CopyFailure { step, kind };
+        let script = FakeScript::default;
+        let cases = [
+            (
+                "OK with no APPENDUID",
+                FakeScript {
+                    append_without_uid: true,
+                    ..script()
+                },
+                None,
+                SentCopy::SavedWithoutId(failed(Append, "protocol")),
+            ),
+            (
+                "APPEND refused",
+                FakeScript {
+                    fail_append: true,
+                    ..script()
+                },
+                None,
+                SentCopy::NotSaved(failed(Append, "refused")),
+            ),
+            (
+                "no continuation for the literal",
+                FakeScript {
+                    stall_before_literal: true,
+                    ..script()
+                },
+                Some("APPEND"),
+                SentCopy::NotSaved(failed(Append, "timed_out")),
+            ),
+            (
+                "no answer after the literal",
+                FakeScript {
+                    stall_on: Some("APPEND"),
+                    ..script()
+                },
+                Some("APPEND"),
+                SentCopy::Unknown(failed(Append, "timed_out")),
+            ),
+            (
+                "connection dropped after the literal",
+                FakeScript {
+                    drop_on: Some("APPEND"),
+                    ..script()
+                },
+                None,
+                SentCopy::Unknown(failed(Append, "network")),
+            ),
+            (
+                "mailbox list throttled",
+                FakeScript {
+                    throttle_list: true,
+                    ..script()
+                },
+                None,
+                SentCopy::NotSaved(failed(MailboxLookup, "rate_limited")),
+            ),
+            (
+                "IMAP sign-in refused",
+                FakeScript {
+                    reject_login: true,
+                    ..script()
+                },
+                None,
+                SentCopy::NotSaved(failed(Connection, "auth")),
+            ),
+            (
+                "IMAP sign-in stalls",
+                FakeScript {
+                    stall_on: Some("LOGIN"),
+                    ..script()
+                },
+                Some("LOGIN"),
+                SentCopy::NotSaved(failed(Connection, "timed_out")),
+            ),
+        ];
+        for (name, script, stalls_on, expected) in cases {
+            let (fake, capture, outcome) = send_over(script, stalls_on).await;
+            assert_eq!(outcome.copy, expected, "{name}");
+            assert_eq!(
+                outcome.message_id,
+                header_message_id(&capture.message()),
+                "{name}: the id of the transmitted message"
+            );
+            assert_eq!(capture.deliveries(), 1, "{name}: one email");
+            let appends = fake.commands().iter().filter(|c| **c == "APPEND").count();
+            assert!(appends <= 1, "{name}: the append is never retried");
+        }
+    }
+
+    #[tokio::test]
+    async fn send_saves_the_copy_when_the_idle_connection_has_gone_silent() {
         let capture = SmtpCapture::start().await;
         let fake = FakeImap::spawn(FakeScript {
-            fail_append: true,
+            stall_first_connection_on: Some("NOOP"),
             ..FakeScript::default()
         });
         let imap = ImapPool::new(credentials(), fake.clone());
         let smtp = SmtpClient::plain(credentials(), capture.host(), capture.port())
             .expect("loopback host is allowed");
         let session = MailSession::new(imap, smtp);
-        let outcome = session.send(&draft()).await.expect(
-            "SMTP already delivered the message, so a failed Sent copy is not a failed send",
-        );
-        assert!(outcome.id.is_none(), "a failed Sent append has no Sent id");
+        session
+            .imap()
+            .capabilities()
+            .await
+            .expect("leaves an idle connection");
+        let message = draft();
+        // The clock stays real until SMTP is done and the probe is with the server.
+        let freeze = async {
+            while !fake.commands().contains(&"NOOP") {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::pause();
+        };
+        let (outcome, ()) = tokio::join!(session.send(&message), freeze);
+        let outcome = outcome.expect("SMTP accepted the message");
         assert!(
-            capture.message().contains("Bring napkins."),
-            "the message was transmitted, got {}",
-            capture.message()
+            matches!(outcome.copy, SentCopy::Saved(_)),
+            "a fresh login saves the copy, got {:?}",
+            outcome.copy
         );
+        assert_eq!(capture.deliveries(), 1, "one email");
+        assert_eq!(fake.appended().len(), 1, "one copy");
+        assert_eq!(fake.login_count(), 2, "the silent connection was replaced");
     }
 
     #[tokio::test]
@@ -1092,7 +1240,11 @@ mod tests {
             .expect(
                 "SMTP already delivered the message, so a stalled Sent copy is not a failed send",
             );
-        assert!(outcome.id.is_none(), "a stalled append has no Sent id");
+        assert!(
+            matches!(outcome.copy, SentCopy::Unknown(_)),
+            "the message went out to a server that never answered, got {:?}",
+            outcome.copy
+        );
         assert!(
             started.elapsed() <= limit + Duration::from_secs(1),
             "the append was cut off at the limit, took {:?}",

@@ -18,6 +18,9 @@ use zeroize::Zeroizing;
 
 const SESSION_LIMIT: usize = 2;
 const IDLE_LIMIT: Duration = Duration::from_mins(5);
+/// How long an idle session has to answer the `NOOP` probe. iCloud answers in about 0.15 s;
+/// a connection that died without a word never does.
+const PROBE_LIMIT: Duration = Duration::from_secs(2);
 
 /// Opens one IMAP byte stream. The pool speaks the protocol.
 pub trait Connect: Send + Sync {
@@ -232,9 +235,13 @@ impl<C: Connect> ImapPool<C> {
                 continue;
             }
             // async-imap's `noop()` returns Ok on an ended stream, so read the tagged OK ourselves.
-            let probed = run_checked(&mut session.session, "NOOP", |_| {}).await;
-            if matches!(probed, Ok(Checked { unparsed: false })) {
-                return Some(session);
+            let probe = run_checked(&mut session.session, "NOOP", |_| {});
+            match tokio::time::timeout(PROBE_LIMIT, probe).await {
+                Ok(Ok(Checked { unparsed: false })) => return Some(session),
+                Ok(_) => {}
+                // Silence costs the whole limit, so log in afresh rather than risk paying it
+                // again on the next idle session.
+                Err(_) => return None,
             }
         }
     }
@@ -418,6 +425,7 @@ mod tests {
         CoreError, FlagChange, MailSearch, MailboxPath, MessageId, Uid, UidValidity,
     };
     use ibridge_testkit::imap_fake::FakeScript;
+    use tokio::time::{Instant, timeout};
 
     use super::super::support::{PASSWORD, pool, replay_pool};
 
@@ -510,6 +518,52 @@ mod tests {
             fake.connection_count(),
             2,
             "a session idle for more than 5 minutes is replaced"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_on_a_session_that_went_silent_logs_in_again() {
+        let (fake, pool) = pool(FakeScript {
+            stall_first_connection_on: Some("NOOP"),
+            ..FakeScript::default()
+        });
+        pool.listed().await.expect("first list");
+        let started = Instant::now();
+        let listed = timeout(Duration::from_secs(30), pool.listed())
+            .await
+            .expect("the read does not wait on the silent session")
+            .expect("list on a fresh session");
+        assert!(!listed.is_empty(), "the mailboxes come back");
+        assert_eq!(fake.login_count(), 2, "a fresh login replaced it");
+        assert!(
+            started.elapsed() <= Duration::from_millis(2100),
+            "the probe was cut off at 2 s, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_checkout_waits_for_at_most_one_silent_session() {
+        let (fake, pool) = pool(FakeScript {
+            stall_on: Some("NOOP"),
+            ..FakeScript::default()
+        });
+        let first = pool.checkout().await.expect("first session");
+        let second = pool.checkout().await.expect("second session");
+        first.release();
+        second.release();
+        let started = Instant::now();
+        let _fresh = timeout(Duration::from_secs(30), pool.checkout())
+            .await
+            .expect("the checkout does not wait on the silent sessions")
+            .expect("a fresh session");
+        let probes = fake.commands().iter().filter(|c| **c == "NOOP").count();
+        assert_eq!(probes, 1, "the second idle session is not probed");
+        assert_eq!(fake.login_count(), 3, "it logged in instead");
+        assert!(
+            started.elapsed() <= Duration::from_millis(2100),
+            "one checkout loses at most 2 s, took {:?}",
+            started.elapsed()
         );
     }
 

@@ -162,7 +162,10 @@ impl<C: ibridge_mail::Connect + 'static> MailApi for SessionMail<C> {
 
     async fn send(&self, draft: &Draft) -> Result<SentMail, CoreError> {
         let sent = self.0.send(draft).await?;
-        Ok(SentMail { id: sent.id })
+        Ok(SentMail {
+            message_id: sent.message_id,
+            copy: sent.copy,
+        })
     }
 
     async fn unsubscribe(
@@ -172,9 +175,10 @@ impl<C: ibridge_mail::Connect + 'static> MailApi for SessionMail<C> {
     ) -> Result<ibridge_server::Unsubscribed, CoreError> {
         use ibridge_mail::UnsubscribeOutcome;
         Ok(match self.0.unsubscribe(id, method).await? {
-            UnsubscribeOutcome::Emailed(sent) => {
-                ibridge_server::Unsubscribed::Emailed(SentMail { id: sent.id })
-            }
+            UnsubscribeOutcome::Emailed(sent) => ibridge_server::Unsubscribed::Emailed(SentMail {
+                message_id: sent.message_id,
+                copy: sent.copy,
+            }),
             UnsubscribeOutcome::OneClicked => ibridge_server::Unsubscribed::OneClicked,
             UnsubscribeOutcome::OneClickFailed {
                 failure,

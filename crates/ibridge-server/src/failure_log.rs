@@ -12,11 +12,15 @@
 //!
 //! A prompt argument completion that could not read its names logs one event too, with the
 //! prompt, the argument, the kind and the account.
+//!
+//! So does an accepted send whose copy in Sent Messages was not confirmed: the tool, the
+//! account, what became of the copy, the step that fell short and the kind of failure. The
+//! call itself succeeded, and nothing of the message is on the event.
 
 use std::cell::Cell;
 use std::future::Future;
 
-use ibridge_core::AppleId;
+use ibridge_core::{AppleId, SentCopy};
 use rmcp::model::{CallToolResponse, ErrorCode, ErrorData, JsonObject, Tool};
 use sha2::{Digest as _, Sha256};
 use tracing::Instrument;
@@ -57,6 +61,22 @@ impl CallContext {
             kind,
             account = self.account.as_str(),
             "completion failed"
+        );
+    }
+
+    /// Logs a send by `tool` that was accepted and whose Sent copy was not confirmed. A
+    /// saved copy logs nothing.
+    pub(crate) fn sent_copy_unconfirmed(&self, tool: &'static str, copy: &SentCopy) {
+        let Some(failure) = copy.failure() else {
+            return;
+        };
+        tracing::warn!(
+            tool,
+            account = self.account.as_str(),
+            sent_copy = copy.name(),
+            step = failure.step.name(),
+            kind = failure.kind,
+            "sent copy not confirmed"
         );
     }
 

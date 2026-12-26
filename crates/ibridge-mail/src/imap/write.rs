@@ -2,13 +2,20 @@
 
 //! Append a message, then move and flags.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use async_imap::imap_proto::rfc4315::UidSetMember;
 use async_imap::imap_proto::{RequestId, Response, ResponseCode};
-use ibridge_core::{CoreError, FlagChange, MailboxPath, MailboxRole, MessageId, Uid, UidValidity};
+use ibridge_core::{
+    CopyFailure, CopyStep, CoreError, FlagChange, MailboxPath, MailboxRole, MessageId, SentCopy,
+    Uid, UidValidity,
+};
 use tokio::io::AsyncWriteExt;
+use tokio::time::{Instant, timeout_at};
 
-use super::mailbox::{resolve_listed, with_role};
-use super::pool::{Connect, ImapPool, done_status, map_command};
+use super::mailbox::{lease_with_role_path, resolve_listed};
+use super::pool::{Connect, ImapPool, Lease, done_status, map_command};
 
 impl<C: Connect> ImapPool<C> {
     /// Appends `bytes` to the mailbox with `role`.
@@ -27,8 +34,59 @@ impl<C: Connect> ImapPool<C> {
     ) -> Result<MessageId, CoreError> {
         let path = path_for_role(self, role).await?;
         let mut lease = self.checkout().await?;
-        let appended = append_on(&mut lease, path.as_str(), flags, bytes).await;
-        lease.settle(appended)
+        let literal_sent = AtomicBool::new(false);
+        let appended = append_on(&mut lease, path.as_str(), flags, bytes, &literal_sent).await;
+        lease
+            .settle(appended)?
+            .ok_or_else(|| CoreError::Protocol("imap command failed".to_owned()))
+    }
+
+    /// Saves `bytes` in the Sent mailbox, giving up after `limit`, and says what became of
+    /// the copy.
+    ///
+    /// There is one `APPEND` at most: a second one could save a second copy.
+    pub(crate) async fn save_sent(&self, bytes: &[u8], limit: Duration) -> SentCopy {
+        let deadline = Instant::now() + limit;
+        let lease = match within(deadline, CopyStep::Connection, self.checkout()).await {
+            Ok(lease) => lease,
+            Err(failure) => return SentCopy::NotSaved(failure),
+        };
+        let lookup = lease_with_role_path(lease, MailboxRole::Sent);
+        let (mut lease, path) = match within(deadline, CopyStep::MailboxLookup, lookup).await {
+            Ok(found) => found,
+            Err(failure) => return SentCopy::NotSaved(failure),
+        };
+        // Set before the first byte of the literal. From then on only the server's answer says
+        // whether it kept the message, and a future dropped at the deadline cannot say.
+        let literal_sent = AtomicBool::new(false);
+        let append = append_on(&mut lease, path.as_str(), None, bytes, &literal_sent);
+        // Returning on the deadline drops the lease, and a dropped lease is never reused: a
+        // timed-out command leaves the stream in the middle of a reply.
+        let appended = timeout_at(deadline, append).await;
+        let (kind, answered) = match appended.map(|appended| lease.settle(appended)) {
+            Ok(Ok(Some(id))) => return SentCopy::Saved(id),
+            Ok(Ok(None)) => {
+                return SentCopy::SavedWithoutId(CopyFailure {
+                    step: CopyStep::Append,
+                    kind: "protocol",
+                });
+            }
+            // A tagged `NO` or `BAD` is the server saying it kept nothing.
+            Ok(Err(error)) => (
+                error.kind(),
+                matches!(error, CoreError::Refused | CoreError::RateLimited { .. }),
+            ),
+            Err(_) => (TIMED_OUT, false),
+        };
+        let failure = CopyFailure {
+            step: CopyStep::Append,
+            kind,
+        };
+        if answered || !literal_sent.load(Ordering::Acquire) {
+            SentCopy::NotSaved(failure)
+        } else {
+            SentCopy::Unknown(failure)
+        }
     }
 
     /// Moves `id` into `destination`. `UID MOVE` is tried first. A rejection falls
@@ -79,22 +137,43 @@ impl<C: Connect> ImapPool<C> {
     }
 }
 
+/// The failure kind of a step still running at the deadline.
+const TIMED_OUT: &str = "timed_out";
+
+/// Runs `work` until `deadline`, naming `step` when it fails or is still running.
+async fn within<T>(
+    deadline: Instant,
+    step: CopyStep,
+    work: impl Future<Output = Result<T, CoreError>>,
+) -> Result<T, CopyFailure> {
+    match timeout_at(deadline, work).await {
+        Ok(done) => done.map_err(|error| CopyFailure {
+            step,
+            kind: error.kind(),
+        }),
+        Err(_) => Err(CopyFailure {
+            step,
+            kind: TIMED_OUT,
+        }),
+    }
+}
+
 async fn path_for_role<C: Connect>(
     pool: &ImapPool<C>,
     role: MailboxRole,
 ) -> Result<MailboxPath, CoreError> {
-    let mailboxes = pool.listed().await?;
-    with_role(&mailboxes, role)
-        .map(|mailbox| mailbox.path.clone())
-        .ok_or(CoreError::NotFound)
+    let lease = pool.checkout().await?;
+    let (lease, path) = lease_with_role_path(lease, role).await?;
+    lease.settle(Ok(path))
 }
 
 async fn append_on<C: Connect>(
-    lease: &mut super::pool::Lease<'_, C>,
+    lease: &mut Lease<'_, C>,
     mailbox: &str,
     flags: Option<&str>,
     bytes: &[u8],
-) -> Result<MessageId, CoreError> {
+    literal_sent: &AtomicBool,
+) -> Result<Option<MessageId>, CoreError> {
     let Some(session) = lease.session_mut() else {
         return Err(CoreError::Network);
     };
@@ -106,6 +185,7 @@ async fn append_on<C: Connect>(
         .await
         .map_err(|error| map_command(&error))?;
     read_until_continue(session, &request).await?;
+    literal_sent.store(true, Ordering::Release);
     session
         .get_mut()
         .write_all(bytes)
@@ -121,8 +201,8 @@ async fn append_on<C: Connect>(
         .flush()
         .await
         .map_err(|_| CoreError::Network)?;
-    let (validity, uid) = read_append_uid(session, &request).await?;
-    message_id(mailbox, validity, uid)
+    let ids = read_append_uid(session, &request).await?;
+    Ok(ids.and_then(|(validity, uid)| message_id(mailbox, validity, uid).ok()))
 }
 
 async fn read_until_continue<S>(
@@ -151,7 +231,7 @@ where
 async fn read_append_uid<S>(
     session: &mut async_imap::Session<S>,
     request: &RequestId,
-) -> Result<(u32, u32), CoreError>
+) -> Result<Option<(u32, u32)>, CoreError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
 {
@@ -167,7 +247,7 @@ where
                 {
                     let ids = append_uid(outcome.code.as_ref());
                     done_status(status, outcome)?;
-                    return ids.ok_or(CoreError::Protocol("imap command failed".to_owned()));
+                    return Ok(ids);
                 }
             }
             Ok(None) | Err(_) => return Err(CoreError::Network),
@@ -201,7 +281,7 @@ fn message_id(mailbox: &str, validity: u32, uid: u32) -> Result<MessageId, CoreE
 }
 
 async fn move_on<C: Connect>(
-    lease: &mut super::pool::Lease<'_, C>,
+    lease: &mut Lease<'_, C>,
     id: &MessageId,
     destination: &MailboxPath,
 ) -> Result<(), CoreError> {
@@ -227,7 +307,7 @@ async fn move_on<C: Connect>(
 /// `UID MOVE`, or when that is refused `UID COPY`, `UID STORE` of `\Deleted` and `UID EXPUNGE`.
 /// A refusal of both the move and the copy leaves the message where it was.
 async fn transfer<C: Connect>(
-    lease: &mut super::pool::Lease<'_, C>,
+    lease: &mut Lease<'_, C>,
     uid: u32,
     destination: &MailboxPath,
 ) -> Result<(), CoreError> {
@@ -251,7 +331,7 @@ async fn transfer<C: Connect>(
 }
 
 async fn store_on<C: Connect>(
-    lease: &mut super::pool::Lease<'_, C>,
+    lease: &mut Lease<'_, C>,
     id: &MessageId,
     flags: &FlagChange,
 ) -> Result<(), CoreError> {

@@ -203,6 +203,18 @@ impl<C: ibridge_mail::Connect + 'static> MailApi for SessionMail<C> {
         }
     }
 
+    async fn move_messages(
+        &self,
+        ids: &[MessageId],
+        destination: &MailDest,
+    ) -> Result<(), CoreError> {
+        match destination {
+            MailDest::Path(path) => self.0.move_many_to(ids, path).await,
+            MailDest::Role(role) => self.0.move_many_to_role(ids, *role).await,
+            _ => Err(CoreError::Unsupported("that move destination")),
+        }
+    }
+
     async fn set_flags(&self, id: &MessageId, flags: &FlagChange) -> Result<(), CoreError> {
         self.0.set_flags(id, flags).await
     }

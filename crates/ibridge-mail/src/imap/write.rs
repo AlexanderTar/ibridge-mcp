@@ -107,6 +107,53 @@ impl<C: Connect> ImapPool<C> {
         lease.settle(moved)
     }
 
+    /// Moves every message of `ids` into `destination` with one `UID MOVE`.
+    ///
+    /// All ids must name the same mailbox generation. There is no copy-and-delete
+    /// fallback: when the server refuses the move, every message stays where it was.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Protocol`] when `ids` is empty or mixes mailboxes,
+    /// [`CoreError::NotFound`] when the mailbox generation does not match, and
+    /// [`CoreError::Refused`] when the server refuses the move.
+    pub(crate) async fn move_uids(
+        &self,
+        ids: &[MessageId],
+        destination: &MailboxPath,
+    ) -> Result<(), CoreError> {
+        let set = uid_set(ids)?;
+        let first = ids.first().ok_or(CoreError::NotFound)?;
+        let dest = quote_mailbox(destination.as_str())?;
+        let mut lease = self.checkout().await?;
+        let moved = async {
+            let Some(session) = lease.session_mut() else {
+                return Err(CoreError::Network);
+            };
+            select_mailbox(session, first).await?;
+            lease
+                .run(&format!("UID MOVE {set} {dest}"), |_| {})
+                .await
+                .map(|_| ())
+        }
+        .await;
+        lease.settle(moved)
+    }
+
+    /// Moves every message of `ids` to the mailbox with `role`. See [`Self::move_uids`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] when no mailbox has `role`.
+    pub(crate) async fn move_uids_to_role(
+        &self,
+        ids: &[MessageId],
+        role: MailboxRole,
+    ) -> Result<(), CoreError> {
+        let destination = path_for_role(self, role).await?;
+        self.move_uids(ids, &destination).await
+    }
+
     /// Moves `id` to the mailbox with `role`.
     ///
     /// # Errors
@@ -278,6 +325,23 @@ fn message_id(mailbox: &str, validity: u32, uid: u32) -> Result<MessageId, CoreE
         validity,
         uid,
     })
+}
+
+/// The ids as an IMAP uid list. Every id must be from the same mailbox generation.
+fn uid_set(ids: &[MessageId]) -> Result<String, CoreError> {
+    let first = ids
+        .first()
+        .ok_or_else(|| CoreError::Protocol("no messages to move".to_owned()))?;
+    if ids
+        .iter()
+        .any(|id| id.mailbox != first.mailbox || id.validity != first.validity)
+    {
+        return Err(CoreError::Protocol(
+            "messages to move together must be in one mailbox".to_owned(),
+        ));
+    }
+    let uids: Vec<String> = ids.iter().map(|id| id.uid.get().to_string()).collect();
+    Ok(uids.join(","))
 }
 
 async fn move_on<C: Connect>(

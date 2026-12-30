@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use async_imap::imap_proto::{AttributeValue, MailboxDatum, Response};
+use async_imap::imap_proto::{AttributeValue, MailboxDatum, MessageSection, Response, SectionPath};
 use ibridge_core::{
     CoreError, MailSearch, MailboxPath, MessageId, MessageSummary, Uid, UidValidity,
 };
@@ -89,7 +89,7 @@ async fn search_with<C: Connect>(
     }
     // No ENVELOPE here: iCloud writes a Message-ID that contains double quotes into it
     // unescaped, the parser stops at that line and every later hit is lost. The sender and
-    // subject come from the bodies of the page instead, which arrive as literals.
+    // subject come from the header blocks of the page instead, which arrive as literals.
     // ponytail: one UID FETCH for every search hit; chunk the set if a mailbox's search line exceeds the server command limit.
     let mut hits = Vec::new();
     let meta = lease
@@ -123,7 +123,7 @@ async fn search_with<C: Connect>(
     let mut bodies = HashMap::new();
     let bodies_reply = lease
         .run(
-            &format!("UID FETCH {} (BODY.PEEK[])", uid_list(&page_uids)),
+            &format!("UID FETCH {} (BODY.PEEK[HEADER])", uid_list(&page_uids)),
             |response| {
                 if let Some((uid, body)) = body_of(response) {
                     bodies.insert(uid, body);
@@ -199,7 +199,7 @@ fn body_of(response: &Response<'_>) -> Option<(u32, Vec<u8>)> {
     })?;
     let body = attributes.iter().find_map(|attribute| match attribute {
         AttributeValue::BodySection {
-            section: None,
+            section: None | Some(SectionPath::Full(MessageSection::Header)),
             data: Some(data),
             ..
         }
@@ -798,6 +798,10 @@ mod tests {
         assert!(
             !body.contains("50") && !body.contains('7'),
             "bodies are fetched for the page only, line {body:?}"
+        );
+        assert!(
+            body.contains("BODY.PEEK[HEADER]") && !lines.iter().any(|l| l.contains("BODY.PEEK[]")),
+            "a search reads headers, never whole messages, commands {lines:?}"
         );
     }
 

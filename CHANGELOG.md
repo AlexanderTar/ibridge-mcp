@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-30
+
 ### Added
 
 - `mail_move_messages` moves up to 200 messages of one mailbox in one step, to a mailbox or a role, with one IMAP command instead of one call per message. Messages that are already gone are skipped. It never copies and deletes, so a refused move cannot delete or duplicate a message; if a call fails, some messages may already have moved, and repeating the same call is safe. Contributed by Jean-Marc Eskdale.
@@ -110,7 +112,8 @@ First release. iBridge is distributed as source: build it with Rust, or use the 
 - Secrets are never logged and are wiped after use. The hosted server stores each password sealed with a key derived from the token that unlocks it, so nothing in its settings or storage can decrypt it.
 - Mail, event, reminder and contact text reaches the client as plain JSON fields. Hidden Unicode (tag characters, bidirectional controls, zero-width characters) is stripped from it, and HTML mail loses text hidden with `display:none`, `visibility:hidden`, `font-size:0`, `opacity:0`, a zero height with `overflow:hidden` or the `hidden` attribute (CSS comments and character references in the style are resolved first), plus `<script>`, `<style>`, `<head>` and comments, before it becomes text. Each read tool's description says where its text comes from.
 
-[Unreleased]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/AlexanderTar/ibridge-mcp/compare/v1.0.1...v1.1.0

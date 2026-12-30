@@ -912,7 +912,7 @@ where
         self.reject_write()?;
         if params.ids.is_empty() || params.ids.len() > MAX_MOVE {
             return Err(ErrorData::invalid_params(
-                "move needs 1 to 200 message ids",
+                format!("move needs 1 to {MAX_MOVE} message ids"),
                 None,
             ));
         }

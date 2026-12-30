@@ -269,3 +269,63 @@ pub(crate) fn imap_validator(credentials: &Credentials) -> anyhow::Result<ImapVa
         ),
     })
 }
+
+#[cfg(all(test, feature = "mail"))]
+mod tests {
+    use std::io;
+
+    use ibridge_auth::Credentials;
+    use ibridge_core::{AppleId, MailboxPath, MailboxRole, MessageId, Uid, UidValidity};
+    use ibridge_mail::{Connect, ImapPool, MailSession, SmtpClient};
+    use ibridge_server::{MailApi, MailDest};
+    use ibridge_testkit::imap_fake::{FakeImap, FakeScript};
+    use tokio::io::DuplexStream;
+
+    use super::SessionMail;
+
+    struct FakeConnect(FakeImap);
+
+    impl Connect for FakeConnect {
+        type Stream = DuplexStream;
+
+        fn connect(&self) -> impl Future<Output = io::Result<Self::Stream>> + Send {
+            std::future::ready(Ok(self.0.connect()))
+        }
+    }
+
+    #[tokio::test]
+    async fn local_backend_moves_several_messages_in_one_command() {
+        let fake = FakeImap::spawn(FakeScript::default());
+        let credentials = Credentials::new(
+            AppleId::try_from("ada@icloud.com").expect("apple id"),
+            "test-secret",
+        );
+        let mail = SessionMail(MailSession::new(
+            ImapPool::new(credentials.duplicate(), FakeConnect(fake.clone())),
+            SmtpClient::icloud(credentials),
+        ));
+        let ids = [4, 2].map(|uid| MessageId {
+            mailbox: MailboxPath::try_from("INBOX").expect("inbox"),
+            validity: UidValidity::try_from(1).expect("validity"),
+            uid: Uid::try_from(uid).expect("uid"),
+        });
+        let archive = MailboxPath::try_from("Archive").expect("archive");
+        for (destination, reached) in [
+            (MailDest::Role(MailboxRole::Trash), "Deleted Messages"),
+            (MailDest::Path(archive), "Archive"),
+        ] {
+            mail.move_messages(&ids, &destination)
+                .await
+                .expect("the local server moves them");
+            let moves: Vec<_> = fake
+                .lines()
+                .into_iter()
+                .filter(|line| line.contains("UID MOVE") && line.contains(reached))
+                .collect();
+            assert!(
+                matches!(&moves[..], [one] if one.contains("4,2")),
+                "one command moves both to {reached}, got {moves:?}"
+            );
+        }
+    }
+}

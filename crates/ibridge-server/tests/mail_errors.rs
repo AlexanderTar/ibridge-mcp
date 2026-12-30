@@ -242,7 +242,7 @@ fn lines_with(fake: &FakeImap, word: &str) -> Vec<String> {
 /// meant. `fake_saw` is the command the server must have received, quotes removed.
 #[tokio::test]
 async fn a_mailbox_name_that_is_not_exact_reaches_the_mailbox_the_caller_meant() {
-    let cases: Vec<(&str, &str, serde_json::Value, &str)> = vec![
+    let cases = vec![
         (
             "mail_search",
             "Sent",
@@ -321,6 +321,14 @@ async fn a_mailbox_name_that_is_not_exact_reaches_the_mailbox_the_caller_meant()
             move_by_role("SENT"),
             "UID MOVE 4 Sent Messages",
         ),
+    ];
+    each_reaches_its_mailbox(cases).await;
+}
+
+/// The same for a move of several messages, which reach the server in one command.
+#[tokio::test]
+async fn a_bulk_move_reaches_the_mailbox_the_caller_meant() {
+    let cases = vec![
         (
             "mail_move_messages",
             "an exact path",
@@ -346,6 +354,12 @@ async fn a_mailbox_name_that_is_not_exact_reaches_the_mailbox_the_caller_meant()
             "UID MOVE 4,2,50 Sent Messages",
         ),
     ];
+    each_reaches_its_mailbox(cases).await;
+}
+
+/// Makes each call (tool, what it shows, arguments) on its own server and checks that the
+/// server received the command that ends the case.
+async fn each_reaches_its_mailbox(cases: Vec<(&'static str, &str, serde_json::Value, &str)>) {
     let mut failures = Vec::new();
     for (tool, what, arguments, fake_saw) in cases {
         let (fake, client) = client().await;

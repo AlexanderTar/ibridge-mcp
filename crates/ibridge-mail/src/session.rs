@@ -280,11 +280,13 @@ impl<C: Connect> MailSession<C> {
         self.imap.move_to_role(id, role).await
     }
 
-    /// Moves all of `ids`, which share one mailbox, to `destination` in one command.
+    /// Moves all of `ids`, which share one mailbox, to `destination` in one command. When it
+    /// fails, some of them may have moved.
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError`] when the ids mix mailboxes or the move is refused.
+    /// Returns [`CoreError`] when the ids mix mailboxes, the move is refused or its answer is
+    /// lost.
     pub async fn move_many_to(
         &self,
         ids: &[MessageId],
@@ -293,11 +295,13 @@ impl<C: Connect> MailSession<C> {
         self.imap.move_uids(ids, destination).await
     }
 
-    /// Moves all of `ids`, which share one mailbox, to the mailbox with `role`.
+    /// Moves all of `ids`, which share one mailbox, to the mailbox with `role`. When it
+    /// fails, some of them may have moved.
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError`] when the role is missing, the ids mix mailboxes or the move is refused.
+    /// Returns [`CoreError`] when the role is missing, the ids mix mailboxes, the move is
+    /// refused or its answer is lost.
     pub async fn move_many_to_role(
         &self,
         ids: &[MessageId],

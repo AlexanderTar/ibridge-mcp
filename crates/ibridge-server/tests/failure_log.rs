@@ -86,6 +86,13 @@ impl MailApi for Failing {
     ) -> Result<(), CoreError> {
         Err(self.error.clone())
     }
+    async fn move_messages(
+        &self,
+        _ids: &[MessageId],
+        _destination: &MailDest,
+    ) -> Result<(), CoreError> {
+        Err(self.error.clone())
+    }
     async fn set_flags(&self, _id: &MessageId, _flags: &FlagChange) -> Result<(), CoreError> {
         Err(self.error.clone())
     }
@@ -259,6 +266,36 @@ async fn a_message_id_is_not_logged_with_the_failure() {
         "the id reached the log: {everything}"
     );
     assert_eq!(failures(&capture)[0].fields["kind"], "not_found");
+}
+
+#[tokio::test]
+async fn a_failed_bulk_move_logs_no_message_id() {
+    let capture = Capture::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(capture.clone()));
+    let client = connect(CoreError::Refused).await;
+    let token = encode(&MessageId {
+        mailbox: ibridge_core::MailboxPath::try_from("INBOX").expect("mailbox"),
+        validity: ibridge_core::UidValidity::try_from(7).expect("validity"),
+        uid: Uid::try_from(9).expect("uid"),
+    });
+    let result = call(
+        &client,
+        "mail_move_messages",
+        serde_json::json!({ "ids": [token], "role": "archive" }),
+    )
+    .await
+    .expect("a refusal is a tool error");
+    assert_eq!(result.is_error, Some(true));
+    let logged = failures(&capture);
+    assert_eq!(logged.len(), 1, "one event per failed call, got {logged:?}");
+    assert_eq!(logged[0].fields["tool"], "mail_move_messages");
+    assert_eq!(logged[0].fields["arguments"], "ids,role");
+    let everything = format!("{:?}", capture.events());
+    assert!(
+        !everything.contains(&token),
+        "the id reached the log: {everything}"
+    );
 }
 
 /// One failed `mail_search` call from `apple_id`, with the arguments set, and the one event

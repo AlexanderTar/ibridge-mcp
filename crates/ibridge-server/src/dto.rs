@@ -163,9 +163,9 @@ pub struct MoveParams {
     pub role: Option<String>,
 }
 
-/// Arguments for `mail_move_many`.
+/// Arguments for `mail_move_messages`.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-pub struct MoveManyParams {
+pub struct MoveMessagesParams {
     /// Opaque message ids, 1 to 200, all from the same mailbox.
     pub ids: Vec<String>,
     /// Mailbox path from `mail_list_mailboxes`. Set this or `role`, not both.

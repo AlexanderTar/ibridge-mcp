@@ -512,9 +512,9 @@ expression: tools
     }
   },
   {
-    "name": "mail_move_many",
+    "name": "mail_move_messages",
     "title": "Move several messages",
-    "description": "Moves up to 200 messages of one mailbox to a mailbox or a role in one step. If it is refused, nothing moves.",
+    "description": "Moves up to 200 messages of one mailbox to a mailbox or a role in one step. Messages that are already gone are skipped. If it fails, some may have moved; repeating the same call is safe.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {

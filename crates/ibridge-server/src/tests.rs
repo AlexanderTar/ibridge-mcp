@@ -28,6 +28,7 @@ const READS: &[&str] = &[
 const WRITES: &[&str] = &[
     "mail_create_draft",
     "mail_move",
+    "mail_move_messages",
     "mail_send",
     "mail_set_flags",
     "mail_unsubscribe",
@@ -232,7 +233,7 @@ const HINTS: &[(&str, [bool; 4])] = &[
     ("mail_get_message", [true, false, true, true]),
     ("mail_list_mailboxes", [true, false, true, true]),
     ("mail_move", [false, true, true, true]),
-    ("mail_move_many", [false, true, true, true]),
+    ("mail_move_messages", [false, true, true, true]),
     ("mail_save_attachment", [false, false, false, true]),
     ("mail_search", [true, false, true, true]),
     ("mail_send", [false, true, false, true]),

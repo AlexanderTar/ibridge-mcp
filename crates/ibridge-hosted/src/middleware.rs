@@ -733,7 +733,12 @@ mod tests {
         let app = fixed_app(&store);
 
         let names = list_tools(&app, read_only.access.expose_secret()).await;
-        for write in ["mail_send", "mail_move", "mail_create_draft"] {
+        for write in [
+            "mail_send",
+            "mail_move",
+            "mail_move_messages",
+            "mail_create_draft",
+        ] {
             assert!(
                 !names.iter().any(|name| name == write),
                 "a read-only grant does not see {write}, got {names:?}"

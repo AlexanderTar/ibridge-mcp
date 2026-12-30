@@ -34,9 +34,9 @@ use crate::download::DownloadOffers;
 use crate::dto::{
     AccountStatusOut, AttachmentForm, AttachmentInfoOut, AttachmentOut, Delivery, FlagParams,
     FlagsOut, GetAttachmentParams, GetMessageParams, IdOut, MailboxListOut, MailboxOut, MessageOut,
-    MoveManyParams, MoveOut, MoveParams, SaveAttachmentParams, SavedAttachmentOut, SearchHitOut,
-    SearchOut, SearchParams, SendOut, SendParams, SentCopyOut, ServiceOut, ServiceState,
-    UnsubscribeMethodOut, UnsubscribeMethodParam, UnsubscribeOut, UnsubscribeParams,
+    MoveMessagesParams, MoveOut, MoveParams, SaveAttachmentParams, SavedAttachmentOut,
+    SearchHitOut, SearchOut, SearchParams, SendOut, SendParams, SentCopyOut, ServiceOut,
+    ServiceState, UnsubscribeMethodOut, UnsubscribeMethodParam, UnsubscribeOut, UnsubscribeParams,
     UnsubscribeStatus, UnsubscribedOut,
 };
 use crate::error_map::{MappedError, map_core_error};
@@ -47,7 +47,7 @@ use crate::sanitize::strip_hidden;
 use crate::save::{safe_name, save_unique};
 
 const MAX_IN_FLIGHT: usize = 4;
-/// Most messages one `mail_move_many` call may move.
+/// Most messages one `mail_move_messages` call takes.
 const MAX_MOVE: usize = 200;
 const DEFAULT_LIMIT: u32 = 25;
 const MAX_LIMIT: u32 = 100;
@@ -66,7 +66,7 @@ const MAIL_TOOLS: &[&str] = &[
     "mail_get_message",
     "mail_list_mailboxes",
     "mail_move",
-    "mail_move_many",
+    "mail_move_messages",
     "mail_save_attachment",
     "mail_search",
     "mail_send",
@@ -76,7 +76,7 @@ const MAIL_TOOLS: &[&str] = &[
 const WRITE_TOOLS: &[&str] = &[
     "mail_create_draft",
     "mail_move",
-    "mail_move_many",
+    "mail_move_messages",
     "mail_save_attachment",
     "mail_send",
     "mail_set_flags",
@@ -882,7 +882,7 @@ where
     ) -> Result<CallToolResult, ErrorData> {
         self.reject_write()?;
         let id = require_id(&params.id)?;
-        let destination = destination(&params)?;
+        let destination = destination(params.mailbox.as_deref(), params.role.as_deref())?;
         let _permit = self.permit().await?;
         try_mail!(self.mail.move_message(&id, &destination).await);
         respond(&MoveOut { moved: true }, "moved".to_owned())
@@ -896,7 +896,7 @@ where
     /// and an MCP error when the move cannot be done.
     #[tool(
         title = "Move several messages",
-        description = "Moves up to 200 messages of one mailbox to a mailbox or a role in one step. If it is refused, nothing moves.",
+        description = "Moves up to 200 messages of one mailbox to a mailbox or a role in one step. Messages that are already gone are skipped. If it fails, some may have moved; repeating the same call is safe.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -905,9 +905,9 @@ where
         ),
         output_schema = rmcp::handler::server::tool::schema_for_output::<MoveOut>(),
     )]
-    pub async fn mail_move_many(
+    pub async fn mail_move_messages(
         &self,
-        Parameters(params): Parameters<MoveManyParams>,
+        Parameters(params): Parameters<MoveMessagesParams>,
     ) -> Result<CallToolResult, ErrorData> {
         self.reject_write()?;
         if params.ids.is_empty() || params.ids.len() > MAX_MOVE {
@@ -921,11 +921,7 @@ where
             .iter()
             .map(|id| require_id(id))
             .collect::<Result<Vec<_>, _>>()?;
-        let destination = destination(&MoveParams {
-            id: String::new(),
-            mailbox: params.mailbox,
-            role: params.role,
-        })?;
+        let destination = destination(params.mailbox.as_deref(), params.role.as_deref())?;
         let _permit = self.permit().await?;
         try_mail!(self.mail.move_messages(&ids, &destination).await);
         respond(&MoveOut { moved: true }, "moved".to_owned())
@@ -1234,8 +1230,8 @@ fn draft_from(params: &SendParams) -> Result<Draft, ErrorData> {
     })
 }
 
-fn destination(params: &MoveParams) -> Result<MailDest, ErrorData> {
-    match (&params.mailbox, &params.role) {
+fn destination(mailbox: Option<&str>, role: Option<&str>) -> Result<MailDest, ErrorData> {
+    match (mailbox, role) {
         (Some(path), None) => Ok(MailDest::Path(require_path(path)?)),
         (None, Some(role)) => Ok(MailDest::Role(parse_role(role)?)),
         _ => Err(ErrorData::invalid_params(

@@ -105,6 +105,18 @@ impl MailApi for Backend {
         }
     }
 
+    async fn move_messages(
+        &self,
+        ids: &[MessageId],
+        destination: &MailDest,
+    ) -> Result<(), CoreError> {
+        match destination {
+            MailDest::Path(path) => self.0.move_many_to(ids, path).await,
+            MailDest::Role(role) => self.0.move_many_to_role(ids, *role).await,
+            _ => Err(CoreError::Unsupported("not used")),
+        }
+    }
+
     async fn set_flags(&self, id: &MessageId, flags: &FlagChange) -> Result<(), CoreError> {
         self.0.set_flags(id, flags).await
     }
@@ -182,10 +194,14 @@ impl Reply {
 }
 
 fn inbox_message() -> String {
+    message_in("INBOX", 4)
+}
+
+fn message_in(mailbox: &str, uid: u32) -> String {
     encode(&MessageId {
-        mailbox: MailboxPath::try_from("INBOX").expect("inbox"),
+        mailbox: MailboxPath::try_from(mailbox).expect("mailbox"),
         validity: UidValidity::try_from(1).expect("validity"),
-        uid: Uid::try_from(4).expect("uid"),
+        uid: Uid::try_from(uid).expect("uid"),
     })
 }
 
@@ -203,6 +219,15 @@ fn move_by_name(name: &str) -> serde_json::Value {
 
 fn move_by_role(role: &str) -> serde_json::Value {
     serde_json::json!({ "id": inbox_message(), "role": role })
+}
+
+/// Inbox messages 4, 2 and 50 to a mailbox by name.
+fn move_three_by_name(name: &str) -> serde_json::Value {
+    serde_json::json!({ "ids": three_messages(), "mailbox": name })
+}
+
+fn three_messages() -> [String; 3] {
+    [4, 2, 50].map(|uid| message_in("INBOX", uid))
 }
 
 /// What the fake saw `SELECT`ed or moved to, in order, with the command word first.
@@ -296,6 +321,30 @@ async fn a_mailbox_name_that_is_not_exact_reaches_the_mailbox_the_caller_meant()
             move_by_role("SENT"),
             "UID MOVE 4 Sent Messages",
         ),
+        (
+            "mail_move_messages",
+            "an exact path",
+            move_three_by_name("Archive"),
+            "UID MOVE 4,2,50 Archive",
+        ),
+        (
+            "mail_move_messages",
+            "Trash",
+            move_three_by_name("Trash"),
+            "UID MOVE 4,2,50 Deleted Messages",
+        ),
+        (
+            "mail_move_messages",
+            "a unique case difference",
+            move_three_by_name("archive"),
+            "UID MOVE 4,2,50 Archive",
+        ),
+        (
+            "mail_move_messages",
+            "role SENT",
+            serde_json::json!({ "ids": three_messages(), "role": "SENT" }),
+            "UID MOVE 4,2,50 Sent Messages",
+        ),
     ];
     let mut failures = Vec::new();
     for (tool, what, arguments, fake_saw) in cases {
@@ -321,6 +370,7 @@ async fn a_mailbox_that_does_not_exist_is_a_tool_error_listing_the_real_ones() {
     let cases = [
         ("mail_search", search_by_name("Receipts")),
         ("mail_move", move_by_name("Receipts")),
+        ("mail_move_messages", move_three_by_name("Receipts")),
     ];
     let mut failures = Vec::new();
     for (tool, arguments) in cases {
@@ -343,7 +393,7 @@ async fn a_mailbox_that_does_not_exist_is_a_tool_error_listing_the_real_ones() {
                 "{tool}: finding the real paths needs LIST only, not a STATUS per mailbox"
             ));
         }
-        if tool == "mail_move" && !lines_with(&fake, "STORE").is_empty() {
+        if tool.starts_with("mail_move") && !lines_with(&fake, "STORE").is_empty() {
             failures.push(format!("{tool}: a refused move must not delete anything"));
         }
     }
@@ -427,6 +477,12 @@ async fn a_refusal_from_icloud_is_a_readable_tool_error_without_server_text() {
             vec!["MOVE", "COPY"],
             "MOVE and COPY",
         ),
+        (
+            "mail_move_messages",
+            move_three_by_name("Archive"),
+            vec!["MOVE"],
+            "MOVE",
+        ),
     ];
     let mut replies = Vec::new();
     for (tool, arguments, refuse, what) in cases {
@@ -464,4 +520,59 @@ async fn a_lost_connection_in_a_read_tool_is_a_readable_tool_error() {
         ));
     }
     readable_tool_errors(replies);
+}
+
+/// The ids of one call go to the server in one command, so they must be 1 to 200 usable ids
+/// of one mailbox. Anything else is a bad argument, and no message moves.
+#[tokio::test]
+async fn ids_that_cannot_move_together_are_invalid_params_and_move_nothing() {
+    let many =
+        |count: u32| -> Vec<String> { (1..=count).map(|uid| message_in("INBOX", uid)).collect() };
+    let cases = [
+        ("no ids", Vec::new()),
+        ("201 ids", many(201)),
+        (
+            "an unusable id",
+            vec![inbox_message(), "nonsense".to_owned()],
+        ),
+        (
+            "two mailboxes",
+            vec![inbox_message(), message_in("Archive", 9)],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (what, ids) in cases {
+        let (fake, client) = client().await;
+        let arguments = serde_json::json!({ "ids": ids, "role": "trash" });
+        let reply = call(&client, "mail_move_messages", arguments).await;
+        if !matches!(&reply, Reply::Failed(text) if text.contains("-32602")) {
+            failures.push(format!("{what}: expected invalid params, got {reply:?}"));
+        }
+        if !lines_with(&fake, "MOVE").is_empty() {
+            failures.push(format!("{what}: something moved"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    let (fake, client) = client().await;
+    let arguments = serde_json::json!({ "ids": many(200), "role": "trash" });
+    let reply = call(&client, "mail_move_messages", arguments).await;
+    assert!(reply.succeeded(), "200 ids are allowed, got {reply:?}");
+    assert_eq!(lines_with(&fake, "MOVE").len(), 1, "in one command");
+}
+
+/// When iCloud's answer to a bulk move cannot be read, nobody knows what moved, so the call
+/// must not say that everything did.
+#[tokio::test]
+async fn a_bulk_move_whose_answer_cannot_be_read_is_not_a_success() {
+    let (_fake, client) = client_of(FakeScript {
+        corrupt_write_once: true,
+        ..FakeScript::default()
+    })
+    .await;
+    let reply = call(&client, "mail_move_messages", move_three_by_name("Archive")).await;
+    assert!(
+        reply.tool_error().is_some(),
+        "an unknown outcome is a tool error, got {reply:?}"
+    );
 }

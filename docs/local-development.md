@@ -56,6 +56,14 @@ Traps:
 - `--stress-count` runs the whole filtered set each iteration. A failure's name tells which test; do not assume it is the one named in CI. The rotation test failed too.
 - A fixed `std::thread::sleep` in a test is also a guess, not a fix. Wait for the signal.
 
+## Use nextest, not cargo test
+
+Run tests with `cargo nextest run`, as CI does. It gives each test its own process. `cargo test` runs a file's tests as threads of one process, and a test that captures log events can then see none, because `tracing` keeps process-wide state about which events anyone listens to. `nothing_typed_or_suggested_reaches_the_log` in `crates/ibridge-server/tests/completions.rs` fails this way with `a failed completion is logged by name, got []`: 96 of 100 runs of that file's tests in one process on 1.2.0, and none when it ran alone or with `--test-threads=1`. That failure says nothing about your change. Check with:
+
+```sh
+cargo nextest run -p ibridge-server -E 'test(nothing_typed_or_suggested_reaches_the_log)' --stress-count 100
+```
+
 ## Temporary files in tests
 
 Never name a temporary path by the time or the process id. Use `tempfile` (`tempfile::tempdir()` or `NamedTempFile`), which creates the path exclusively and removes it on drop. It is a workspace dependency; add `tempfile.workspace = true` to the crate's `[dev-dependencies]` if it is not there.

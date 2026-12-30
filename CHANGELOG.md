@@ -8,11 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `mail_move_messages` moves up to 200 messages of one mailbox in one step, to a mailbox or a role, with one IMAP command instead of one call per message. Messages that are already gone are skipped. It never copies and deletes, so a refused move cannot delete or duplicate a message; if a call fails, some messages may already have moved, and repeating the same call is safe. Contributed by Jean-Marc Eskdale.
 - `mail_send` and the mailto route of `mail_unsubscribe` say what happened to an accepted message. `delivery` is `accepted`: iCloud's mail server took it, which is not proof that it reached the recipient's inbox. `sent_copy` says what became of the copy in Sent Messages: `saved`, `saved_without_id` (the server gave no id for it), `not_saved`, or `unknown` (the server went quiet or away once the message could have reached it). `message_id` is the `Message-ID` header of the message that was sent. `id` and `warning` keep their meaning, and `warning` now names the case and says not to send the message again. A `one_click` or `link_only` unsubscribe has null in the new fields.
 - A Sent copy that is not confirmed logs one `warn` event, `sent copy not confirmed`, with the tool, the account reference, the outcome, the step that fell short (`mailbox_lookup`, `connection` or `append`) and the kind of failure. Nothing from the message is on it.
 
 ### Changed
 
+- `mail_search` reads only the headers of the messages on a page, not the whole messages with their attachments. In the contributor's test, a search that returned 100 messages went from about 18 seconds to about 8.5. Contributed by Jean-Marc Eskdale.
 - Saving the Sent copy of a sent message, saving a draft and moving a message to a role such as Trash now find that mailbox from the list of mailbox names alone. They used to count the messages in every mailbox first, one request each, and inside the 8 seconds a Sent copy has. `mail_list_mailboxes` still returns the counts.
 - An idle iCloud mail connection is now given 2 seconds to answer its check before it is reused. A connection that had died without closing could leave the check waiting until the whole call ran out of time, including the 8 seconds for saving the Sent copy, although a fresh sign-in would have worked. It is now dropped and the server signs in again. This covers every mail tool.
 - ibridge.fyi answers `/favicon.ico` with the iBridge icon instead of a 404.

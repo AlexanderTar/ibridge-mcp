@@ -41,6 +41,12 @@ Each provider crate maps protocol failures onto `Auth`, `Network`, `Protocol`, `
 - Every failed tool call logs one `warn` event, `tool call failed`, with `tool`, `kind`, `account` and `arguments` and nothing else (`crates/ibridge-server/src/failure_log.rs`). `kind` is `CoreError::kind()` when the error went through `mapped()`, else `invalid_params`, `internal`, `tool_error` or `no_plan`. `account` is the account's database id on the hosted server (`IbridgeServer::with_log_ref`; a hash of an address can be checked against a guessed one) and a stable 12-character hash of the Apple ID on a local server (`account_ref`; local logs are the user's own), never the address, a token or an id the caller chose. `arguments` lists the names, never the values, of the arguments the caller set, and only names the tool's schema declares (a caller picks any other key). Never add values, addresses, bodies or server text to that event. A call that stops before it reaches an account (no grant, no plan) logs `tool` and `kind` alone. New early-exit sites in `call_tool` paths log through `log_failure`.
 - A host that blocks outbound port 587 fails every send while sign-in and reads keep working. See "Outbound SMTP" in `docs/self-host.md`: run `ibridge admin smtp-check` on the host after every deploy, because the sign-in check alone proves nothing about SMTP. The public instance runs on Render; its runbook, including the smtp-check one-off job, is `docs/deploy-render.md`.
 
+- `mail_move_messages` sends one `UID MOVE` for the whole set and never falls back to copy and delete. RFC 6851 lets a server fail partway through a set, so never tell the caller that a refused or unanswered bulk move changed nothing. An answer that cannot be read is `Network`, not a success.
+
+## Mail backends
+
+`MailApi` has two production backends: `SessionMail` in `crates/ibridge/src/mail.rs` (local) and `SessionMail` in `crates/ibridge-hosted/src/icloud.rs` (hosted). A method with a default body compiles without either, and the tool is then listed but always refuses. Implement a new method in both, with a test through each. Name a tool `<service>_<verb>` or `<service>_<verb>_<noun>`, with a plural noun when it takes or returns several (`calendar_list_events`, `mail_move_messages`).
+
 ## Secrets
 
 Every secret is a `secrecy` type with no `Serialize` and no `Debug`. Secrets never appear in logs, errors or tool output. Never print, commit or put in a brief an Apple app-specific password, the Render API key or a Cloudflare token.
@@ -78,6 +84,8 @@ Never name a temporary path by the time or the process id; nextest runs tests in
 All `cfg(target_os)` code lives under a `platform/` module path.
 
 ## CI
+
+Run tests with `cargo nextest run`, never `cargo test`: the log-capturing tests (`nothing_typed_or_suggested_reaches_the_log`) need a process each. See "Use nextest, not cargo test" in `docs/local-development.md`.
 
 Run each of these once, on a clean tree, before pushing:
 

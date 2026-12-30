@@ -167,6 +167,21 @@ pub trait MailApi {
     /// Returns [`CoreError`] when the move cannot be done.
     async fn move_message(&self, id: &MessageId, destination: &MailDest) -> Result<(), CoreError>;
 
+    /// Moves several messages of one mailbox in one command.
+    ///
+    /// A backend that cannot do this keeps the default, which refuses.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError`] when the move cannot be done.
+    async fn move_messages(
+        &self,
+        _ids: &[MessageId],
+        _destination: &MailDest,
+    ) -> Result<(), CoreError> {
+        async { Err(CoreError::Unsupported("moving several messages")) }
+    }
+
     /// Sets or clears flags.
     ///
     /// # Errors

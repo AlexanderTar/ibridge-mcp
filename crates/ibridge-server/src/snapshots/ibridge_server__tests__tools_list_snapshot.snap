@@ -512,6 +512,61 @@ expression: tools
     }
   },
   {
+    "name": "mail_move_messages",
+    "title": "Move several messages",
+    "description": "Moves up to 200 messages of one mailbox to a mailbox or a role in one step. Messages that are already gone are skipped. If it fails, some may have moved; repeating the same call is safe.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "ids": {
+          "description": "Opaque message ids, 1 to 200, all from the same mailbox.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mailbox": {
+          "default": null,
+          "description": "Mailbox path from `mail_list_mailboxes`. Set this or `role`, not both.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "default": null,
+          "description": "Role, in any case: inbox, archive, trash, junk, sent, drafts, or notes. Prefer it to a\nmailbox path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "moved": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "moved"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
     "name": "mail_search",
     "title": "Search mail",
     "description": "Searches messages, newest first. Subjects are as the sender wrote them.",

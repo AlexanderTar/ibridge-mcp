@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use async_imap::imap_proto::{AttributeValue, MailboxDatum, Response};
+use async_imap::imap_proto::{AttributeValue, MailboxDatum, MessageSection, Response, SectionPath};
 use ibridge_core::{
     CoreError, MailSearch, MailboxPath, MessageId, MessageSummary, Uid, UidValidity,
 };
@@ -89,7 +89,7 @@ async fn search_with<C: Connect>(
     }
     // No ENVELOPE here: iCloud writes a Message-ID that contains double quotes into it
     // unescaped, the parser stops at that line and every later hit is lost. The sender and
-    // subject come from the bodies of the page instead, which arrive as literals.
+    // subject come from the header blocks of the page instead, which arrive as literals.
     // ponytail: one UID FETCH for every search hit; chunk the set if a mailbox's search line exceeds the server command limit.
     let mut hits = Vec::new();
     let meta = lease
@@ -110,7 +110,7 @@ async fn search_with<C: Connect>(
         warnings = warnings.saturating_add(1);
     }
     hits.sort_by(|left, right| right.unix.cmp(&left.unix).then(right.uid.cmp(&left.uid)));
-    // A line the parser rejected closes the stream, so the bodies cannot be read: list the
+    // A line the parser rejected closes the stream, so the headers cannot be read: list the
     // hits read before it, without a sender or subject.
     if meta.unparsed {
         return page(path, validity, &hits, query, warnings, None);
@@ -120,21 +120,21 @@ async fn search_with<C: Connect>(
         return page(path, validity, &hits, query, warnings, None);
     }
     let page_uids: Vec<u32> = hits[start..end].iter().map(|hit| hit.uid).collect();
-    let mut bodies = HashMap::new();
-    let bodies_reply = lease
+    let mut headers = HashMap::new();
+    let headers_reply = lease
         .run(
-            &format!("UID FETCH {} (BODY.PEEK[])", uid_list(&page_uids)),
+            &format!("UID FETCH {} (BODY.PEEK[HEADER])", uid_list(&page_uids)),
             |response| {
-                if let Some((uid, body)) = body_of(response) {
-                    bodies.insert(uid, body);
+                if let Some((uid, block)) = header_of(response) {
+                    headers.insert(uid, block);
                 }
             },
         )
         .await?;
-    if bodies_reply.unparsed {
+    if headers_reply.unparsed {
         warnings = warnings.saturating_add(1);
     }
-    page(path, validity, &hits, query, warnings, Some(&bodies))
+    page(path, validity, &hits, query, warnings, Some(&headers))
 }
 
 struct Hit {
@@ -189,7 +189,7 @@ fn hit_from(attributes: &[AttributeValue<'_>]) -> Option<Hit> {
     })
 }
 
-fn body_of(response: &Response<'_>) -> Option<(u32, Vec<u8>)> {
+fn header_of(response: &Response<'_>) -> Option<(u32, Vec<u8>)> {
     let Response::Fetch(_, attributes) = response else {
         return None;
     };
@@ -197,16 +197,15 @@ fn body_of(response: &Response<'_>) -> Option<(u32, Vec<u8>)> {
         AttributeValue::Uid(uid) => Some(*uid),
         _ => None,
     })?;
-    let body = attributes.iter().find_map(|attribute| match attribute {
+    let block = attributes.iter().find_map(|attribute| match attribute {
         AttributeValue::BodySection {
-            section: None,
+            section: Some(SectionPath::Full(MessageSection::Header)),
             data: Some(data),
             ..
-        }
-        | AttributeValue::Rfc822(Some(data)) => Some(data.to_vec()),
+        } => Some(data.to_vec()),
         _ => None,
     })?;
-    Some((uid, body))
+    Some((uid, block))
 }
 
 fn window(hits: &[Hit], query: &MailSearch) -> Result<(usize, usize), CoreError> {
@@ -229,22 +228,22 @@ fn page(
     hits: &[Hit],
     query: &MailSearch,
     mut warnings: u32,
-    bodies: Option<&HashMap<u32, Vec<u8>>>,
+    headers: Option<&HashMap<u32, Vec<u8>>>,
 ) -> Result<SearchPage, CoreError> {
     let (start, end) = window(hits, query)?;
     let mut messages = Vec::new();
     for hit in &hits[start..end] {
-        let (from, subject) = match bodies {
+        let (from, subject) = match headers {
             None => (String::new(), String::new()),
-            Some(bodies) => {
-                let Some(headers) = bodies
+            Some(headers) => {
+                let Some(shown) = headers
                     .get(&hit.uid)
-                    .and_then(|bytes| crate::mime::search_headers(bytes))
+                    .and_then(|block| crate::mime::search_headers(block))
                 else {
                     warnings = warnings.saturating_add(1);
                     continue;
                 };
-                headers
+                shown
             }
         };
         let uid = Uid::try_from(hit.uid)
@@ -772,7 +771,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_fetches_bodies_for_the_page_only() {
+    async fn search_fetches_headers_for_the_page_only() {
         let inbox = MailboxPath::try_from("INBOX").expect("inbox");
         let (fake, pooled) = pool(FakeScript::default());
         let _page = pooled
@@ -789,7 +788,7 @@ mod tests {
             .find(|line| line.contains("INTERNALDATE") && !line.contains("BODY"));
         assert!(
             metadata.is_some(),
-            "ordering fetches metadata, not every body, commands {lines:?}"
+            "ordering fetches metadata, not every header block, commands {lines:?}"
         );
         let body = lines
             .iter()
@@ -797,8 +796,40 @@ mod tests {
             .map_or("", String::as_str);
         assert!(
             !body.contains("50") && !body.contains('7'),
-            "bodies are fetched for the page only, line {body:?}"
+            "headers are fetched for the page only, line {body:?}"
         );
+        assert!(
+            body.contains("BODY.PEEK[HEADER]") && !lines.iter().any(|l| l.contains("BODY.PEEK[]")),
+            "a search reads headers, never whole messages, commands {lines:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn search_reads_the_sender_and_subject_from_the_header_block() {
+        let inbox = MailboxPath::try_from("INBOX").expect("inbox");
+        let (_fake, pooled) = pool(FakeScript::default());
+        let page = pooled
+            .search(&MailSearch {
+                mailbox: Some(inbox),
+                limit: 2,
+                ..query()
+            })
+            .await
+            .expect("page");
+        let shown: Vec<_> = page
+            .messages
+            .iter()
+            .map(|hit| (hit.id.uid.get(), hit.from.as_str(), hit.subject.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (4, "ada@icloud.com", "newer"),
+                (2, "ada@icloud.com", "older-same-day")
+            ],
+            "the fake sends the header block alone, as a server does"
+        );
+        assert_eq!(page.warnings, 0, "both messages are readable");
     }
 
     #[tokio::test]

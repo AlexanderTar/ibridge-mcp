@@ -107,6 +107,45 @@ impl<C: Connect> ImapPool<C> {
         lease.settle(moved)
     }
 
+    /// Moves every message of `ids` into `destination` with one `UID MOVE`.
+    ///
+    /// All ids must name the same mailbox generation. An id whose message is gone is skipped,
+    /// as the server does. There is no copy-and-delete fallback, so a refusal never deletes
+    /// or duplicates a message. RFC 6851 lets a server fail partway through a set, so some
+    /// messages may have moved before a refusal; each one is whole, in one mailbox or the other.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::InvalidInput`] when `ids` is empty or mixes mailboxes,
+    /// [`CoreError::NotFound`] when the mailbox generation does not match,
+    /// [`CoreError::MailboxNotFound`] when no mailbox fits the destination,
+    /// [`CoreError::Refused`] when the server refuses the move, and [`CoreError::Network`]
+    /// when its answer was lost or unreadable, so what moved is unknown.
+    pub(crate) async fn move_uids(
+        &self,
+        ids: &[MessageId],
+        destination: &MailboxPath,
+    ) -> Result<(), CoreError> {
+        let (first, set) = uid_set(ids)?;
+        let mut lease = self.checkout().await?;
+        let moved = move_set_on(&mut lease, first, &set, destination).await;
+        lease.settle(moved)
+    }
+
+    /// Moves every message of `ids` to the mailbox with `role`. See [`Self::move_uids`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] when no mailbox has `role`.
+    pub(crate) async fn move_uids_to_role(
+        &self,
+        ids: &[MessageId],
+        role: MailboxRole,
+    ) -> Result<(), CoreError> {
+        let destination = path_for_role(self, role).await?;
+        self.move_uids(ids, &destination).await
+    }
+
     /// Moves `id` to the mailbox with `role`.
     ///
     /// # Errors
@@ -280,6 +319,58 @@ fn message_id(mailbox: &str, validity: u32, uid: u32) -> Result<MessageId, CoreE
     })
 }
 
+/// The first id and all of them as an IMAP uid list. Every id must be from the same mailbox
+/// generation.
+fn uid_set(ids: &[MessageId]) -> Result<(&MessageId, String), CoreError> {
+    let first = ids
+        .first()
+        .ok_or_else(|| CoreError::InvalidInput("no messages to move".to_owned()))?;
+    if ids
+        .iter()
+        .any(|id| id.mailbox != first.mailbox || id.validity != first.validity)
+    {
+        return Err(CoreError::InvalidInput(
+            "messages to move together must be in one mailbox; search each mailbox again and make one call per mailbox".to_owned(),
+        ));
+    }
+    let uids: Vec<String> = ids.iter().map(|id| id.uid.get().to_string()).collect();
+    Ok((first, uids.join(",")))
+}
+
+async fn move_set_on<C: Connect>(
+    lease: &mut Lease<'_, C>,
+    first: &MessageId,
+    set: &str,
+    destination: &MailboxPath,
+) -> Result<(), CoreError> {
+    let Some(session) = lease.session_mut() else {
+        return Err(CoreError::Network);
+    };
+    select_mailbox(session, first).await?;
+    match transfer_set(lease, set, destination).await {
+        Err(CoreError::Refused) => {
+            let resolved = resolve_refused(lease, destination).await?;
+            transfer_set(lease, set, &resolved).await
+        }
+        other => other,
+    }
+}
+
+/// One `UID MOVE` of a uid list, with no fallback.
+async fn transfer_set<C: Connect>(
+    lease: &mut Lease<'_, C>,
+    set: &str,
+    destination: &MailboxPath,
+) -> Result<(), CoreError> {
+    let dest = quote_mailbox(destination.as_str())?;
+    let reply = lease.run(&format!("UID MOVE {set} {dest}"), |_| {}).await?;
+    // The tagged completion was never read, so nobody knows which messages moved.
+    if reply.unparsed {
+        return Err(CoreError::Network);
+    }
+    Ok(())
+}
+
 async fn move_on<C: Connect>(
     lease: &mut Lease<'_, C>,
     id: &MessageId,
@@ -291,17 +382,25 @@ async fn move_on<C: Connect>(
     select_mailbox(session, id).await?;
     let uid = id.uid.get();
     match transfer(lease, uid, destination).await {
-        Err(refused @ CoreError::Refused) => {
-            // Neither `UID MOVE` nor `UID COPY` took the destination. When the account has
-            // no mailbox of exactly that name, the caller meant another one.
-            let resolved = resolve_listed(lease, destination.as_str()).await?;
-            if resolved == *destination {
-                return Err(refused);
-            }
+        Err(CoreError::Refused) => {
+            let resolved = resolve_refused(lease, destination).await?;
             transfer(lease, uid, &resolved).await
         }
         other => other,
     }
+}
+
+/// The mailbox the caller meant by a `destination` the server refused. When the account has a
+/// mailbox of exactly that name, the refusal was about something else and stands.
+async fn resolve_refused<C: Connect>(
+    lease: &mut Lease<'_, C>,
+    destination: &MailboxPath,
+) -> Result<MailboxPath, CoreError> {
+    let resolved = resolve_listed(lease, destination.as_str()).await?;
+    if resolved == *destination {
+        return Err(CoreError::Refused);
+    }
+    Ok(resolved)
 }
 
 /// `UID MOVE`, or when that is refused `UID COPY`, `UID STORE` of `\Deleted` and `UID EXPUNGE`.

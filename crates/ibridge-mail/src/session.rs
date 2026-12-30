@@ -280,6 +280,36 @@ impl<C: Connect> MailSession<C> {
         self.imap.move_to_role(id, role).await
     }
 
+    /// Moves all of `ids`, which share one mailbox, to `destination` in one command. When it
+    /// fails, some of them may have moved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError`] when the ids mix mailboxes, the move is refused or its answer is
+    /// lost.
+    pub async fn move_many_to(
+        &self,
+        ids: &[MessageId],
+        destination: &MailboxPath,
+    ) -> Result<(), CoreError> {
+        self.imap.move_uids(ids, destination).await
+    }
+
+    /// Moves all of `ids`, which share one mailbox, to the mailbox with `role`. When it
+    /// fails, some of them may have moved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError`] when the role is missing, the ids mix mailboxes, the move is
+    /// refused or its answer is lost.
+    pub async fn move_many_to_role(
+        &self,
+        ids: &[MessageId],
+        role: MailboxRole,
+    ) -> Result<(), CoreError> {
+        self.imap.move_uids_to_role(ids, role).await
+    }
+
     /// Sets or clears `\Seen` and `\Flagged`. A second identical call leaves the same flags.
     ///
     /// # Errors
@@ -943,6 +973,61 @@ mod tests {
             "a \\Deleted message that was not moved stays, got {:?}",
             fake.deleted_uids("INBOX")
         );
+    }
+
+    #[tokio::test]
+    async fn move_many_sends_one_uid_move() {
+        let (fake, _capture, session) = session().await;
+        session
+            .move_many_to_role(&[message(4), message(5), message(9)], MailboxRole::Trash)
+            .await
+            .expect("move");
+        let moves: Vec<_> = fake
+            .lines()
+            .into_iter()
+            .filter(|line| line.contains("UID MOVE"))
+            .collect();
+        assert_eq!(moves.len(), 1, "one command moves them all, got {moves:?}");
+        assert!(
+            moves[0].contains("4,5,9") && moves[0].contains("Deleted Messages"),
+            "only the named uids go to the trash, got {moves:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn move_many_refused_deletes_nothing() {
+        let capture = SmtpCapture::start().await;
+        let fake = FakeImap::spawn(FakeScript {
+            reject_uid_move: true,
+            ..FakeScript::default()
+        });
+        let imap = ImapPool::new(credentials(), fake.clone());
+        let smtp = SmtpClient::plain(credentials(), capture.host(), capture.port())
+            .expect("loopback host is allowed");
+        let session = MailSession::new(imap, smtp);
+        session
+            .move_many_to_role(&[message(4), message(5)], MailboxRole::Trash)
+            .await
+            .expect_err("a refused bulk move is an error");
+        assert!(
+            !fake.lines().iter().any(|line| line.contains("UID COPY")
+                || line.contains("UID STORE")
+                || line.contains("EXPUNGE")),
+            "a refused bulk move copies and deletes nothing, got {:?}",
+            fake.lines()
+        );
+    }
+
+    #[tokio::test]
+    async fn move_many_rejects_mixed_mailboxes() {
+        let (fake, _capture, session) = session().await;
+        let mut other = message(5);
+        other.mailbox = MailboxPath::try_from("Archive").expect("archive");
+        session
+            .move_many_to_role(&[message(4), other], MailboxRole::Trash)
+            .await
+            .expect_err("ids from two mailboxes cannot move together");
+        assert!(!fake.saw("UID MOVE"), "nothing is moved");
     }
 
     #[tokio::test]

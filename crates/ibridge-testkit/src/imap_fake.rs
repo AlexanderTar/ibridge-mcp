@@ -11,7 +11,7 @@ use imap_codec::decode::{CommandDecodeError, Decoder};
 use imap_codec::encode::Encoder;
 use imap_codec::imap_types::command::{Command, CommandBody};
 use imap_codec::imap_types::core::{Atom, LiteralMode, QuotedChar, Tag};
-use imap_codec::imap_types::fetch::{MacroOrMessageDataItemNames, MessageDataItemName};
+use imap_codec::imap_types::fetch::{MacroOrMessageDataItemNames, MessageDataItemName, Section};
 use imap_codec::imap_types::flag::{Flag, FlagNameAttribute, StoreType};
 use imap_codec::imap_types::mailbox::Mailbox;
 use imap_codec::imap_types::response::{
@@ -814,6 +814,8 @@ fn search_reply(tag: &Tag<'_>, uids: &[u32]) -> Vec<u8> {
 struct Wanted {
     envelope: bool,
     body: bool,
+    /// Only `BODY[HEADER]`: the header block and the blank line that ends it.
+    header: bool,
 }
 
 impl Wanted {
@@ -822,6 +824,7 @@ impl Wanted {
             return Self {
                 envelope: true,
                 body: true,
+                header: false,
             };
         };
         Self {
@@ -830,7 +833,16 @@ impl Wanted {
                 .any(|name| matches!(name, MessageDataItemName::Envelope)),
             body: names
                 .iter()
-                .any(|name| matches!(name, MessageDataItemName::BodyExt { .. })),
+                .any(|name| matches!(name, MessageDataItemName::BodyExt { section: None, .. })),
+            header: names.iter().any(|name| {
+                matches!(
+                    name,
+                    MessageDataItemName::BodyExt {
+                        section: Some(Section::Header(None)),
+                        ..
+                    }
+                )
+            }),
         }
     }
 }
@@ -1024,6 +1036,14 @@ fn push_fetch(out: &mut Vec<u8>, seq: u32, uid: u32, head: &str, body: &[u8], wa
     if wanted.body {
         out.extend(format!(" BODY[] {{{}}}\r\n", body.len()).as_bytes());
         out.extend_from_slice(body);
+    }
+    if wanted.header {
+        let end = body
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .map_or(body.len(), |at| at + 4);
+        out.extend(format!(" BODY[HEADER] {{{end}}}\r\n").as_bytes());
+        out.extend_from_slice(&body[..end]);
     }
     out.extend_from_slice(b")\r\n");
 }

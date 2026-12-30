@@ -298,6 +298,18 @@ impl<C: Connect + 'static> MailApi for SessionMail<C> {
         }
     }
 
+    async fn move_messages(
+        &self,
+        ids: &[MessageId],
+        destination: &MailDest,
+    ) -> Result<(), CoreError> {
+        match destination {
+            MailDest::Path(path) => self.0.move_many_to(ids, path).await,
+            MailDest::Role(role) => self.0.move_many_to_role(ids, *role).await,
+            _ => Err(CoreError::Unsupported("that move destination")),
+        }
+    }
+
     async fn set_flags(&self, id: &MessageId, flags: &FlagChange) -> Result<(), CoreError> {
         self.0.set_flags(id, flags).await
     }
@@ -312,10 +324,10 @@ mod tests {
     use ibridge_auth::{Credentials, LoginLog, with_call_credentials};
     use ibridge_core::{
         AppleId, CalendarProvider, ContactQuery, ContactsProvider, CoreError, Draft, EventDraft,
-        RemindersProvider, ResourcePath,
+        MailboxPath, MailboxRole, MessageId, RemindersProvider, ResourcePath, Uid, UidValidity,
     };
     use ibridge_mail::Connect;
-    use ibridge_server::MailApi;
+    use ibridge_server::{MailApi, MailDest};
     use ibridge_testkit::dav_mock::{FakeCalDav, FakeCardDav};
     use ibridge_testkit::imap_fake::{FakeImap, FakeScript};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
@@ -526,6 +538,35 @@ mod tests {
         assert!(
             !rig.contacts.requests().is_empty(),
             "contacts sent DAV requests"
+        );
+    }
+
+    #[tokio::test]
+    async fn hosted_backend_moves_several_messages_in_one_command() {
+        let rig = rig().await;
+        let providers = rig.backend.open(&ada());
+        let ids = [4, 2].map(|uid| MessageId {
+            mailbox: MailboxPath::try_from("INBOX").expect("inbox"),
+            validity: UidValidity::try_from(1).expect("validity"),
+            uid: Uid::try_from(uid).expect("uid"),
+        });
+        as_call(credentials_for("ada@icloud.com"), async {
+            providers
+                .mail
+                .move_messages(&ids, &MailDest::Role(MailboxRole::Trash))
+                .await
+                .expect("the hosted server moves them");
+        })
+        .await;
+        let moves: Vec<_> = rig
+            .imap
+            .lines()
+            .into_iter()
+            .filter(|line| line.contains("UID MOVE"))
+            .collect();
+        assert!(
+            matches!(&moves[..], [one] if one.contains("4,2") && one.contains("Deleted Messages")),
+            "one command moves both to the trash, got {moves:?}"
         );
     }
 
